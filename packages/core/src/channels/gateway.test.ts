@@ -93,8 +93,10 @@ describe("ChannelGateway", () => {
     gateway.setOnInbound((msg) => received.push(msg));
     void gateway.start("web");
 
-    web.sink!(makeInbound());
-    expect(received).toEqual([makeInbound()]);
+    // 同一实例只构造一次：makeInbound 的时间戳每次调用都变，两次调用跨毫秒边界会 flaky
+    const msg = makeInbound();
+    web.sink!(msg);
+    expect(received).toEqual([msg]);
   });
 
   it("inbound without consumer warns instead of throwing", () => {
