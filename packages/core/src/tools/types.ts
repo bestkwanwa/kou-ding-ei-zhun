@@ -15,8 +15,14 @@ export interface Tool {
 
   /** 是否只读（无副作用），默认 false */
   readOnly?: boolean;
-  /** 是否可安全并行执行，默认 false */
+  /** 是否可安全并行执行，默认 false（并行工具走 ToolLanes 共享道） */
   parallelizable?: boolean;
+  /**
+   * 工具自身不触碰 ToolLanes 保护的资源（如 spawn 协调器），执行期间不占道。
+   * 必须仅用于"协调型"工具：若工具读写 fs/workspace 却声明 laneExempt，
+   * 会绕过全局读写互斥（见 agent/lanes.ts）。
+   */
+  laneExempt?: boolean;
   /** 工具结果最大长度（字符数），超出截断，默认 10000 */
   maxResultLength?: number;
   /** 是否延迟加载（不立即传给 LLM，需 search_tools 搜索后可见） */

@@ -24,7 +24,8 @@ export const TOOL_GUIDE: PromptSegment = `Tool usage rules:
 - Use run_command only for: running tests, builds, git operations, installing packages, and other non-reading commands.
 - Core tools are always available: read_file, write_file, edit_file, run_command, list_files, glob, grep, search_tools, memory, ingest_docs, search_knowledge.
 - Additional tools exist but are not loaded. Use search_tools(query) to discover them by keyword.
-- After search_tools returns a tool, you can call it directly in the same conversation.`;
+- After search_tools returns a tool, you can call it directly in the same conversation.
+- Use the agent tool to delegate self-contained subtasks to parallel sub-agents (they see no conversation history — write a fully self-contained task). Prefer it when several independent pieces of work could run at once.`;
 
 /** 延迟加载工具列表（无 lazy 工具时返回空串） */
 export const lazyTools: PromptSegment = (ctx) => {

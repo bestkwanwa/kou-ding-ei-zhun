@@ -3,6 +3,7 @@ import type { PluginManager } from "../plugins/index.js";
 import type { ChannelGateway } from "../channels/index.js";
 import type { SecurityManager } from "../security/index.js";
 import type { CronManager } from "../cron/index.js";
+import type { SubAgentRunner } from "../subagents/runner.js";
 
 /** /model 命令的运行时切换句柄（agent 主循环构造注入） */
 export interface ModelSwitcher {
@@ -26,6 +27,8 @@ export interface CommandContext {
   security?: SecurityManager;
   /** Cron 调度器（/cron 命令依赖；由 CLI 层创建后传入，退出时 finally stop） */
   cron?: CronManager;
+  /** 子 agent 运行器（/agents 命令依赖；agent 主循环内创建注入，测试等场景可省略） */
+  agents?: SubAgentRunner;
 }
 
 export interface Command {

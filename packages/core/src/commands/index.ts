@@ -8,6 +8,7 @@ export { channelCommand } from "./channel.js";
 export { modelCommand } from "./model.js";
 export { securityCommand } from "./security.js";
 export { cronCommand } from "./cron.js";
+export { agentsCommand } from "./agents.js";
 
 import { CommandDispatcher } from "./dispatcher.js";
 import { memoryCommand } from "./memory.js";
@@ -17,6 +18,7 @@ import { channelCommand } from "./channel.js";
 import { modelCommand } from "./model.js";
 import { securityCommand } from "./security.js";
 import { cronCommand } from "./cron.js";
+import { agentsCommand } from "./agents.js";
 import type { Command } from "./types.js";
 import type { CommandContext } from "./types.js";
 
@@ -29,6 +31,7 @@ export const DEFAULT_COMMANDS: Command[] = [
   modelCommand,
   securityCommand,
   cronCommand,
+  agentsCommand,
 ];
 
 /** 创建包含内置命令的 dispatcher */

@@ -6,12 +6,17 @@ import type { ToolRegistry } from "../tools/registry.js";
 import type { SecurityManager } from "../security/index.js";
 import type { Logger } from "../utils/logger.js";
 import { AgentError } from "./errors.js";
+import type { ToolLanes } from "./lanes.js";
 
 export interface ExecuteToolDeps {
   registry: ToolRegistry;
   security: SecurityManager;
   toolCtx: ToolContext;
   log: Logger;
+  /** 全局工具读写道（父与子 agent 共享）；缺省不排道（测试等场景） */
+  lanes?: ToolLanes;
+  /** 状态行输出口（子 agent 用带前缀 writer）；缺省直写 stderr */
+  status?: (line: string) => void;
 }
 
 export interface ToolExecution {
@@ -56,7 +61,9 @@ export function executeToolCall(tc: ToolCallPart, deps: ExecuteToolDeps): Effect
     }
     if (decision.action === "warn") {
       // 决策时即时警告（与压缩提示同款风格），不延迟到批量结果打印
-      process.stderr.write(chalk.yellow(`[security] ${decision.reason} — allowed for ${actor.role}\n`));
+      (deps.status ?? ((line: string) => process.stderr.write(line)))(
+        chalk.yellow(`[security] ${decision.reason} — allowed for ${actor.role}\n`),
+      );
     }
 
     // --- 第三层：before hooks（可 deny 或改写 args；管理器内部隔离抛错，此处兜底 fail-closed） ---
@@ -76,7 +83,13 @@ export function executeToolCall(tc: ToolCallPart, deps: ExecuteToolDeps): Effect
     const effectiveArgs = before.args;
 
     let output = yield* Effect.tryPromise({
-      try: () => tool.execute(effectiveArgs, toolCtx),
+      // 排道只包 execute 本体：security.check 的 LLM 风险分类不占道，
+      // 避免 run_command 分类期间阻塞所有读工具。判道规则见 lanes.ts。
+      try: () => {
+        const mode = deps.lanes?.modeFor(tool);
+        if (!deps.lanes || !mode || mode === "none") return tool.execute(effectiveArgs, toolCtx);
+        return deps.lanes.run(mode, () => tool.execute(effectiveArgs, toolCtx));
+      },
       catch: (e) => new AgentError(`Tool "${tc.toolName}" failed`, e),
     }).pipe(
       Effect.catchTag("AgentError", (e) =>

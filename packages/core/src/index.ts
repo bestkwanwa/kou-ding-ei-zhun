@@ -1,5 +1,18 @@
 export { runAgent, AgentError } from "./agent/index.js";
 export type { AgentOptions } from "./agent/index.js";
+export { runToolLoop, createDefaultWriter } from "./agent/tool-loop.js";
+export type { LoopWriter, ToolLoopDeps, LoopOutcome, LoopEndReason } from "./agent/tool-loop.js";
+export { ToolLanes } from "./agent/lanes.js";
+
+export { SubAgentRegistry, createSubAgentRunner, createPrefixWriter, pickColor } from "./subagents/index.js";
+export type {
+  SubAgentStatus,
+  SubAgentRecord,
+  SubAgentLimits,
+  SubAgentRunnerDeps,
+  SubAgentOutcome,
+  SubAgentRunner,
+} from "./subagents/index.js";
 
 export { loadConfig } from "./config/index.js";
 export type { AppConfig, ConfigOverrides, ProviderName } from "./config/index.js";
