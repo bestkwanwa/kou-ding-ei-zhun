@@ -104,7 +104,13 @@ export async function runAgentCli(
     console.log("");
   }
 
-  const registry = opts.toolsEnabled ? createDefaultRegistry(config.cwd) : new ToolRegistry();
+  const registry = opts.toolsEnabled
+    ? createDefaultRegistry(config.cwd, {
+        rag: config.rag,
+        webSearch: config.webSearch,
+        preview: config.tools?.previewPort !== undefined ? { port: config.tools.previewPort } : undefined,
+      })
+    : new ToolRegistry();
   const factory = createModelFactory(config);
 
   // Plugin 加载必须先于 runAgent：toolDefs 在 agent 启动时快照，晚注册的工具 LLM 不可见
@@ -118,10 +124,14 @@ export async function runAgentCli(
   }
 
   // Channel gateway 必须先于 runAgent 创建：agent 循环的输入多路复用器启动时即接入 gateway 入站队列
-  const channels = createDefaultChannelGateway(config.cwd);
+  const channels = createDefaultChannelGateway(config.cwd, { web: config.channels?.web });
 
   // Cron 调度器同样先于 runAgent：start() 先做崩溃恢复/逾期补跑，再由输入层接入到点队列
-  const cron = createDefaultCronManager(config.cwd);
+  const cron = createDefaultCronManager(config.cwd, {
+    maxConsecutiveFailures: config.cron?.maxConsecutiveFailures,
+    maxRuns: config.cron?.maxRuns,
+    maxOutputChars: config.cron?.maxOutputChars,
+  });
   cron.start();
 
   const program = runAgent(factory, registry, prompt, {
@@ -133,6 +143,13 @@ export async function runAgentCli(
     plugins,
     channels,
     cron,
+    maxIterations: config.agent?.maxIterations,
+    tokenBudget: {
+      maxTotalTokens: config.agent?.maxTotalTokens,
+      compressThreshold: config.agent?.compressThreshold,
+    },
+    keepToolResultRounds: config.agent?.keepToolResultRounds,
+    subagentLimits: config.subagents,
   });
 
   // dispose 只能走 finally：process.exit 会跳过它（Ctrl+C 被 readline raw mode 吞掉，无 SIGINT 可挂）
