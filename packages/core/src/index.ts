@@ -15,13 +15,49 @@ export type {
 } from "./subagents/index.js";
 
 export { loadConfig } from "./config/index.js";
-export type { AppConfig, ConfigOverrides, ProviderName } from "./config/index.js";
+export {
+  configSchema,
+  CONFIG_FILENAME,
+  PROVIDER_NAMES,
+  PROVIDER_DEFAULTS,
+  ConfigError,
+  formatConfigIssues,
+  readConfigFile,
+  writeConfigFile,
+  substituteEnvVars,
+  pruneEmptyStrings,
+  configFilePath,
+  updateDotenvFile,
+  resolveInitDefaults,
+  buildInitDraft,
+} from "./config/index.js";
+export type {
+  AppConfig,
+  ConfigOverrides,
+  ProviderName,
+  ConfigFile,
+  ConfigFileInput,
+  LlmSection,
+  ChannelsSection,
+  ToolsSection,
+  AgentSection,
+  SubagentsSection,
+  CronSection,
+  RagSection,
+  WebSearchSection,
+  LoggingSection,
+  InitAnswers,
+  InitDefaults,
+  InitContext,
+  InitDraft,
+  SecretSource,
+} from "./config/index.js";
 
 export { createModelFactory } from "./llm/index.js";
 export type { ModelFactory, LanguageModelV3 } from "./llm/index.js";
 
 export { ToolRegistry, createDefaultRegistry } from "./tools/index.js";
-export type { Tool, ToolContext } from "./tools/index.js";
+export type { Tool, ToolContext, DefaultRegistryOptions } from "./tools/index.js";
 
 export { SessionStore } from "./session/index.js";
 export type { SessionData, SessionMetadata } from "./session/index.js";
@@ -36,7 +72,15 @@ export { PluginManager, parsePluginEnv } from "./plugins/index.js";
 export type { PluginContext, PluginDefinition, PluginInfo, PluginStatus, PluginToolSpec } from "./plugins/index.js";
 
 export { ChannelGateway, createDefaultChannelGateway, createWebChannel, DEFAULT_WEB_CHANNEL_PORT } from "./channels/index.js";
-export type { Channel, ChannelInfo, ChannelStatus, InboundMessage, OutboundMessage, WebChannelOptions } from "./channels/index.js";
+export type {
+  Channel,
+  ChannelInfo,
+  ChannelStatus,
+  InboundMessage,
+  OutboundMessage,
+  WebChannelOptions,
+  DefaultChannelGatewayOptions,
+} from "./channels/index.js";
 
 export { CronManager, createDefaultCronManager, parseCronExpr, parseDuration, parseTimeArg, nextRunAfter } from "./cron/index.js";
 export type { CronManagerOptions, AddTaskSpec, AddTaskResult, CompleteRunResult, CronTask, CronRun, CronSchedule, CronTrigger, CronTaskKind, CronTaskStatus, CronRunStatus, CronTriggerSource } from "./cron/index.js";

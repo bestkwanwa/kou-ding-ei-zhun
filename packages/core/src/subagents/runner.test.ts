@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { jsonSchema } from "ai";
 import type { LanguageModelV3, LanguageModelV3CallOptions } from "@ai-sdk/provider";
 import { createSubAgentRunner } from "./runner.js";
+import type { SubAgentLimits } from "./types.js";
 import { ToolLanes } from "../agent/lanes.js";
 import { ToolRegistry } from "../tools/registry.js";
 import type { Tool } from "../tools/types.js";
@@ -103,7 +104,7 @@ function fakeTool(name: string): Tool {
   };
 }
 
-function setup(steps: ScriptedStep[], beforeStream?: () => Promise<void>) {
+function setup(steps: ScriptedStep[], beforeStream?: () => Promise<void>, limits?: Partial<SubAgentLimits>) {
   const cwd = mkdtempSync(join(tmpdir(), "kda-subagent-"));
   const registry = new ToolRegistry();
   registry.register(fakeTool("read_file"));
@@ -120,6 +121,7 @@ function setup(steps: ScriptedStep[], beforeStream?: () => Promise<void>) {
     lanes: new ToolLanes(),
     log,
     verbose: false,
+    limits,
   });
   const waitForCalls = async (n: number, timeoutMs = 2000) => {
     const deadline = Date.now() + timeoutMs;
@@ -228,6 +230,66 @@ describe("createSubAgentRunner", () => {
       // 名额已释放，可再派
       const fifth = await s.runner.spawn({ task: "t5" });
       expect(fifth.ok).toBe(true);
+    } finally {
+      release?.();
+      s.cleanup();
+    }
+  });
+});
+
+// --- 可配限制（来源 .kda/config.json subagents 分节） ---
+
+describe("createSubAgentRunner configurable limits", () => {
+  it("limits 透传：runner.limits 暴露回填默认后的全量限制", () => {
+    const s = setup([{ text: "ok" }], undefined, { maxRounds: 5 });
+    try {
+      expect(s.runner.limits).toEqual({
+        maxRounds: 5,
+        llmTimeoutMs: 60_000,
+        maxConcurrent: 3,
+        maxDepth: 1,
+        historyLimit: 20,
+      });
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  it("maxRounds=1：第 1 轮工具调用后强制总结（toolChoice=none + 插值催收 prompt）", async () => {
+    const s = setup(
+      [
+        { toolCalls: [{ toolCallId: "c1", toolName: "read_file", input: {} }] },
+        { text: "forced summary" },
+      ],
+      undefined,
+      { maxRounds: 1 },
+    );
+    try {
+      const res = await s.runner.spawn({ task: "t" });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.rounds).toBe(1);
+      expect(res.result).toBe("forced summary");
+      // 第 2 次模型调用（总结轮）收到 toolChoice=none：不再允许工具
+      expect(s.calls.length).toBeGreaterThanOrEqual(2);
+      expect(s.calls[1]!.toolChoice).toEqual({ type: "none" });
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  it("maxConcurrent=1：第 2 个并发 spawn 被拒", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    const s = setup([{ text: "ok" }], () => gate, { maxConcurrent: 1 });
+    try {
+      const first = s.runner.spawn({ task: "t1" });
+      await s.waitForCalls(1);
+      const second = await s.runner.spawn({ task: "t2" });
+      expect(second.ok).toBe(false);
+      if (!second.ok) expect(second.error).toMatch(/^Error: 1 sub-agents already running/);
+      release!();
+      expect((await first).ok).toBe(true);
     } finally {
       release?.();
       s.cleanup();

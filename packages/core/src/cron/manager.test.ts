@@ -349,3 +349,67 @@ describe("CronManager task addressing", () => {
     expect(mgr.listTasks()).toHaveLength(0);
   });
 });
+
+// --- 可配上限（来源 .kda/config.json cron 分节） ---
+
+describe("CronManager configurable limits", () => {
+  it("maxConsecutiveFailures: 1 pauses after the first failure", () => {
+    const clock = makeClock();
+    const mgr = new CronManager(dir, { now: clock.now, maxConsecutiveFailures: 1 });
+    addIntervalTask(mgr, 60_000);
+    const fired = collect(mgr);
+
+    clock.advance(61_000);
+    mgr.runDueChecks(clock.now());
+    mgr.completeRun(fired[0].runId, { ok: false, error: "boom" });
+
+    const t = mgr.listTasks()[0];
+    expect(t.status).toBe("paused");
+    expect(t.pausedReason).toMatch(/circuit-breaker: 1 consecutive failures/);
+  });
+
+  it("maxRuns caps run history at the configured value", () => {
+    const clock = makeClock();
+    const mgr = new CronManager(dir, { now: clock.now, maxRuns: 2 });
+    addIntervalTask(mgr, 60_000);
+    const fired = collect(mgr);
+
+    for (let i = 0; i < 4; i++) {
+      clock.advance(61_000);
+      mgr.runDueChecks(clock.now());
+      mgr.completeRun(fired[fired.length - 1].runId, { ok: true, output: `ok ${i}` });
+    }
+    const runs = mgr.listRuns();
+    expect(runs.length).toBeLessThanOrEqual(2);
+    expect(runs[0].output).toBe("ok 3"); // 新→旧排序，最新在首位：保留最近
+  });
+
+  it("maxOutputChars truncates run output at the configured length", () => {
+    const clock = makeClock();
+    const mgr = new CronManager(dir, { now: clock.now, maxOutputChars: 10 });
+    addIntervalTask(mgr, 60_000);
+    const fired = collect(mgr);
+
+    clock.advance(61_000);
+    mgr.runDueChecks(clock.now());
+    mgr.completeRun(fired[0].runId, { ok: true, output: "x".repeat(50) });
+
+    const run = mgr.listRuns()[0];
+    expect(run?.output).toMatch(/^x{10}…\(\+40 chars\)$/);
+  });
+
+  it("defaults unchanged when options omitted", () => {
+    const clock = makeClock();
+    const mgr = makeManager(clock); // 无上限 options
+    addIntervalTask(mgr, 60_000);
+    const fired = collect(mgr);
+
+    // 4 次失败不熔断（默认阈值为 5）
+    for (let i = 0; i < 4; i++) {
+      clock.advance(61_000);
+      mgr.runDueChecks(clock.now());
+      mgr.completeRun(fired[fired.length - 1].runId, { ok: false, error: "boom" });
+    }
+    expect(mgr.listTasks()[0].status).toBe("active");
+  });
+});

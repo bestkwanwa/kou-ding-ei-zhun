@@ -22,6 +22,7 @@ import type { SecurityManager } from "../security/index.js";
 import { createSecurityManager, SHELL_TOOL_NAME } from "../security/index.js";
 import type { CronManager, CronTrigger } from "../cron/index.js";
 import { createSubAgentRunner } from "../subagents/index.js";
+import type { SubAgentLimits } from "../subagents/index.js";
 import { createSubAgentTool } from "../tools/subagent.js";
 import { createAgentInput } from "./input.js";
 import { extractReply } from "./reply.js";
@@ -50,6 +51,8 @@ export interface AgentOptions {
   security?: SecurityManager;
   /** Cron 调度器（/cron 命令与定时触发依赖；由 CLI 层创建后传入，退出时 finally stop） */
   cron?: CronManager;
+  /** 子 agent 可配限制（来源 .kda/config.json subagents 分节；缺省回退模块常量） */
+  subagentLimits?: Partial<SubAgentLimits>;
 }
 
 export { AgentError } from "./errors.js";
@@ -116,6 +119,7 @@ export function runAgent(
     log,
     skills,
     verbose: options.verbose,
+    limits: options.subagentLimits,
   });
   // spawn 工具必须在 toolDefs 快照前注册（快照后注册对 LLM 不可见）
   registry.register(createSubAgentTool(subAgents));

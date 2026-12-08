@@ -72,27 +72,35 @@ function serveDir(dir: string, port: number, ctx: ToolContext): Promise<string> 
   });
 }
 
-export const previewTool: Tool = {
-  name: "preview",
-  description:
-    "Scaffold and serve a React+TSX app at http://localhost:8080 — call this to instantly bootstrap a working React project with hot reload. " +
-    "It auto-creates index.html, App.tsx, and build config, then starts a preview server. " +
-    "You only need to write app/Main.tsx with your component as default export. " +
-    "Do NOT manually create index.html, App.tsx, or any build config.",
-  parameters: jsonSchema({
-    type: "object",
-    properties: {},
-  }),
-  async execute(_args, ctx) {
-    const dir = path.resolve(ctx.cwd, "app");
-    const port = 8080;
+export interface PreviewToolOptions {
+  /** 静态服务器端口（默认 8080；来源 .kda/config.json tools.previewPort） */
+  port?: number;
+}
 
-    // Ensure scaffold exists — index.html is always managed by the tool
-    createScaffold(dir);
+/** preview 工具工厂：端口经配置注入（沿用 createMemoryTool 的外显构造先例） */
+export function createPreviewTool(options: PreviewToolOptions = {}): Tool {
+  const port = options.port ?? 8080;
+  return {
+    name: "preview",
+    description:
+      `Scaffold and serve a React+TSX app at http://localhost:${port} — call this to instantly bootstrap a working React project with hot reload. ` +
+      "It auto-creates index.html, App.tsx, and build config, then starts a preview server. " +
+      "You only need to write app/Main.tsx with your component as default export. " +
+      "Do NOT manually create index.html, App.tsx, or any build config.",
+    parameters: jsonSchema({
+      type: "object",
+      properties: {},
+    }),
+    async execute(_args, ctx) {
+      const dir = path.resolve(ctx.cwd, "app");
 
-    return serveDir(dir, port, ctx);
-  },
-  maxResultLength: 1_000,
-  lazy: true,
-  hint: "preview react tsx component browser server localhost render ui page app",
-};
+      // Ensure scaffold exists — index.html is always managed by the tool
+      createScaffold(dir);
+
+      return serveDir(dir, port, ctx);
+    },
+    maxResultLength: 1_000,
+    lazy: true,
+    hint: "preview react tsx component browser server localhost render ui page app",
+  };
+}

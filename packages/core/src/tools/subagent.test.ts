@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { createSubAgentTool } from "./subagent.js";
 import { SUBAGENT_TOOL_NAME } from "../subagents/types.js";
+import { SubAgentRegistry } from "../subagents/registry.js";
 import type { SubAgentRunner } from "../subagents/runner.js";
 import type { CommandContext } from "../commands/types.js";
 
-/** 假 runner：按脚本回放 spawn 结果（工具层只关心格式化） */
+/** 假 runner：按脚本回放 spawn 结果（工具层只关心格式化）；limits 取默认值 */
 function fakeRunner(
   result:
     | { kind: "ok"; status: "completed" | "failed" | "timed_out"; result: string; rounds: number; tokens: number; elapsedMs: number }
@@ -25,6 +26,7 @@ function fakeRunner(
       };
     },
     list: () => [],
+    limits: new SubAgentRegistry().limits,
   };
 }
 

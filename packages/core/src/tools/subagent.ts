@@ -1,7 +1,7 @@
 import { jsonSchema } from "ai";
 import type { Tool } from "./types.js";
 import type { SubAgentRunner } from "../subagents/runner.js";
-import { SUBAGENT_TOOL_NAME, SUBAGENT_LLM_TIMEOUT_MS } from "../subagents/types.js";
+import { SUBAGENT_TOOL_NAME } from "../subagents/types.js";
 
 function fmtTokens(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`;
@@ -17,13 +17,14 @@ function fmtTokens(n: number): string {
  * - 不标 readOnly：guest 角色默认被策略矩阵拒绝派生子 agent。
  */
 export function createSubAgentTool(runner: SubAgentRunner): Tool {
+  const { maxConcurrent, maxRounds, llmTimeoutMs } = runner.limits;
   return {
     name: SUBAGENT_TOOL_NAME,
     description:
       "Spawn a sub-agent that runs one self-contained task with its own tool loop and returns a final report. " +
       "Use for parallelizable independent work (e.g. searching several areas at once, researching while you code). " +
       "The sub-agent starts with NO conversation history and cannot spawn further sub-agents. " +
-      "Up to 3 may run concurrently; each is limited to 30 tool rounds and 60s per LLM call. " +
+      `Up to ${maxConcurrent} may run concurrently; each is limited to ${maxRounds} tool rounds and ${llmTimeoutMs / 1000}s per LLM call. ` +
       "Spawned agents share your working directory and permissions.",
     parameters: jsonSchema({
       type: "object",
@@ -59,7 +60,7 @@ export function createSubAgentTool(runner: SubAgentRunner): Tool {
       const elapsed = `${(res.elapsedMs / 1000).toFixed(1)}s`;
       if (res.status === "timed_out") {
         return (
-          `Sub-agent "${res.label}" (${res.id}) timed out after ${SUBAGENT_LLM_TIMEOUT_MS / 1000}s — ` +
+          `Sub-agent "${res.label}" (${res.id}) timed out after ${llmTimeoutMs / 1000}s — ` +
           `${res.rounds} rounds, ${fmtTokens(res.tokens)} tokens (${elapsed}).\n` +
           `--- partial output ---\n${res.result}`
         );

@@ -22,6 +22,12 @@ import {
 export interface CronManagerOptions {
   /** 时钟注入（测试用）；缺省真实时钟 */
   now?: () => Date;
+  /** 连续失败熔断阈值（缺省 MAX_CONSECUTIVE_FAILURES；来源 .kda/config.json cron 分节） */
+  maxConsecutiveFailures?: number;
+  /** run 历史封顶条数（缺省 MAX_RUNS） */
+  maxRuns?: number;
+  /** 单条 run 输出/错误截断长度（缺省 MAX_OUTPUT_CHARS） */
+  maxOutputChars?: number;
 }
 
 export interface AddTaskSpec {
@@ -50,15 +56,6 @@ function rand4(): string {
   return Math.random().toString(36).slice(2, 6);
 }
 
-function truncateText(s: string): string {
-  return s.length > MAX_OUTPUT_CHARS ? `${s.slice(0, MAX_OUTPUT_CHARS)}…(+${s.length - MAX_OUTPUT_CHARS} chars)` : s;
-}
-
-/** run 历史封顶（保最近 MAX_RUNS 条；running 恒在尾部不受影响） */
-function trimRuns(state: CronState): void {
-  if (state.runs.length > MAX_RUNS) state.runs.splice(0, state.runs.length - MAX_RUNS);
-}
-
 /**
  * Cron 调度器：任务 CRUD、1s 轮询、run 记录、连续失败熔断、崩溃恢复。
  * 执行经 setOnDue 注入的 sink 进入 agent 输入队列（对称 gateway.setOnInbound），
@@ -68,6 +65,10 @@ export class CronManager {
   private readonly statePath: string;
   private readonly now: () => Date;
   private readonly log: Logger;
+  /** 可配上限三件套（缺省回退 types.ts 常量；来源 .kda/config.json cron 分节） */
+  private readonly maxConsecutiveFailures: number;
+  private readonly maxRuns: number;
+  private readonly maxOutputChars: number;
   private timer: ReturnType<typeof setInterval> | null = null;
   private onDue: ((t: CronTrigger) => void) | null = null;
   /** 消费者接线前（start() 早于 runAgent 的输入层）暂存的到点事件，setOnDue 时冲刷 */
@@ -79,6 +80,19 @@ export class CronManager {
     this.statePath = resolve(cwd, ".kda", CRON_STATE_FILENAME);
     this.now = opts.now ?? (() => new Date());
     this.log = createLogger(cwd);
+    this.maxConsecutiveFailures = opts.maxConsecutiveFailures ?? MAX_CONSECUTIVE_FAILURES;
+    this.maxRuns = opts.maxRuns ?? MAX_RUNS;
+    this.maxOutputChars = opts.maxOutputChars ?? MAX_OUTPUT_CHARS;
+  }
+
+  /** 单条 run 输出/错误截断（上限可配） */
+  private truncateText(s: string): string {
+    return s.length > this.maxOutputChars ? `${s.slice(0, this.maxOutputChars)}…(+${s.length - this.maxOutputChars} chars)` : s;
+  }
+
+  /** run 历史封顶（保最近 maxRuns 条；running 恒在尾部不受影响） */
+  private trimRuns(state: CronState): void {
+    if (state.runs.length > this.maxRuns) state.runs.splice(0, state.runs.length - this.maxRuns);
   }
 
   /** 注入到点 sink（agent 的输入多路复用器启动时接线）；冲刷接线前暂存的到点事件 */
@@ -152,8 +166,8 @@ export class CronManager {
     const now = this.now();
     run.finishedAt = toIso(now);
     run.status = result.ok ? "success" : "failed";
-    if (result.output !== undefined) run.output = truncateText(result.output);
-    if (result.error !== undefined) run.error = truncateText(result.error);
+    if (result.output !== undefined) run.output = this.truncateText(result.output);
+    if (result.error !== undefined) run.error = this.truncateText(result.error);
     if (task) {
       if (result.ok) task.consecutiveFailures = 0;
       else this.bumpFailure(task);
@@ -266,7 +280,7 @@ export class CronManager {
   /** 连续失败计数 +1，达到阈值自动熔断（仅 active 任务会被暂停） */
   private bumpFailure(task: CronTask): void {
     task.consecutiveFailures++;
-    if (task.status === "active" && task.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+    if (task.status === "active" && task.consecutiveFailures >= this.maxConsecutiveFailures) {
       task.status = "paused";
       task.pausedReason = `circuit-breaker: ${task.consecutiveFailures} consecutive failures`;
       console.warn(chalk.yellow(`[cron] task ${task.id} auto-paused (${task.pausedReason})`));
@@ -288,7 +302,7 @@ export class CronManager {
         output: null,
         error: "previous run still in flight",
       });
-      trimRuns(state);
+      this.trimRuns(state);
       this.advanceSchedule(task, now);
       this.writeState(state);
       return;
@@ -304,7 +318,7 @@ export class CronManager {
       output: null,
       error: null,
     });
-    trimRuns(state);
+    this.trimRuns(state);
     this.runningTaskIds.add(task.id);
     this.advanceSchedule(task, now);
     this.writeState(state);

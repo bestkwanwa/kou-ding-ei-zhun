@@ -90,4 +90,39 @@ describe("createEmbedder", () => {
     expect(body.input.texts).toHaveLength(16);
     expect(body.model).toBe("qwen3.7-text-embedding-flash");
   });
+
+  // --- options 注入（来源 .kda/config.json rag 分节） ---
+
+  it("options.model overrides EMBEDDING_MODEL env", () => {
+    vi.stubEnv("EMBEDDING_MODEL", "env-model");
+    expect(createEmbedder({ model: "config-model" }).model).toBe("config-model");
+  });
+
+  it("options absent → env fallback unchanged", () => {
+    vi.stubEnv("EMBEDDING_MODEL", "env-model");
+    expect(createEmbedder().model).toBe("env-model");
+    expect(createEmbedder({}).model).toBe("env-model");
+  });
+
+  it("options.apiKey overrides env; header uses it", async () => {
+    vi.stubEnv("DASHSCOPE_API_KEY", "env-key");
+    const fetchMock = mockFetch([{ data: [{ embedding: [1], index: 0 }] }]);
+    const embedder = createEmbedder({ apiKey: "config-key" });
+    await embedder.embed(["x"]);
+    expect((fetchMock.mock.calls[0][1] as RequestInit).headers).toMatchObject({ Authorization: "Bearer config-key" });
+  });
+
+  it("options.endpoint overrides EMBEDDING_ENDPOINT env", async () => {
+    vi.stubEnv("DASHSCOPE_API_KEY", "k");
+    vi.stubEnv("EMBEDDING_ENDPOINT", "https://env.test/embed");
+    const fetchMock = mockFetch([{ data: [{ embedding: [1], index: 0 }] }]);
+    await createEmbedder({ endpoint: "https://config.test/embed" }).embed(["x"]);
+    expect(fetchMock.mock.calls[0][0]).toBe("https://config.test/embed");
+  });
+
+  it("options.apiKey satisfies the key requirement when env is empty", async () => {
+    vi.stubEnv("DASHSCOPE_API_KEY", "");
+    mockFetch([{ data: [{ embedding: [1], index: 0 }] }]);
+    await expect(createEmbedder({ apiKey: "config-key" }).embed(["x"])).resolves.toEqual([[1]]);
+  });
 });

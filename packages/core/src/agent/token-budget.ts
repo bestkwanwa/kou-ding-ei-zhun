@@ -5,10 +5,13 @@ import type { LanguageModelUsage } from "ai";
 // ---------------------------------------------------------------------------
 
 export const DEFAULT_MAX_TOTAL_TOKENS = 200_000;
+export const DEFAULT_COMPRESS_THRESHOLD = 0.8;
 
 export interface TokenBudgetConfig {
-  /** 最大 total token 上限（整个会话累计），默认 100k */
+  /** 最大 total token 上限（整个会话累计），默认 200k */
   maxTotalTokens: number;
+  /** 触发压缩的预算占比（默认 0.8；来源 .kda/config.json agent.compressThreshold） */
+  compressThreshold: number;
 }
 
 export interface TokenBudgetResult {
@@ -25,10 +28,12 @@ export interface TokenBudgetResult {
 export class TokenBudgetDetector {
   private accumulated = 0;
   private lastStep: LanguageModelUsage | null = null;
-  private maxTotalTokens: number;
+  private readonly maxTotalTokens: number;
+  private readonly compressThreshold: number;
 
   constructor(config?: Partial<TokenBudgetConfig>) {
     this.maxTotalTokens = config?.maxTotalTokens ?? DEFAULT_MAX_TOTAL_TOKENS;
+    this.compressThreshold = config?.compressThreshold ?? DEFAULT_COMPRESS_THRESHOLD;
   }
 
   /** 接收 finish-step 事件的 usage，累加 totalTokens */
@@ -59,7 +64,7 @@ export class TokenBudgetDetector {
    * 是否需要压缩：基于累计 token（与 budget stop 一致）。
    * 压缩成功后 agent 会 reset()，不会重复触发。
    */
-  shouldCompress(threshold = 0.8): boolean {
+  shouldCompress(threshold = this.compressThreshold): boolean {
     return this.accumulated >= this.maxTotalTokens * threshold;
   }
 

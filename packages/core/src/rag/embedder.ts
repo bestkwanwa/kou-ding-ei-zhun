@@ -15,13 +15,21 @@ interface DashScopeResponse {
   data?: { embedding: number[]; index: number }[];
 }
 
+export interface EmbedderOptions {
+  /** 覆盖 DASHSCOPE_API_KEY（来源 .kda/config.json rag.apiKey） */
+  apiKey?: string;
+  endpoint?: string;
+  model?: string;
+}
+
 /**
  * 阿里云 MaaS 文本向量客户端（DashScope 形态，兼容 OpenAI 响应）。
- * env：DASHSCOPE_API_KEY（必需，调用时校验）、EMBEDDING_MODEL、EMBEDDING_ENDPOINT。
+ * options > env（DASHSCOPE_API_KEY / EMBEDDING_MODEL / EMBEDDING_ENDPOINT）> 代码默认；
+ * 无参调用与纯 env 时代行为完全一致。
  */
-export function createEmbedder(): Embedder {
+export function createEmbedder(options: EmbedderOptions = {}): Embedder {
   let dims: number | undefined;
-  const model = process.env.EMBEDDING_MODEL ?? DEFAULT_EMBEDDING_MODEL;
+  const model = options.model ?? process.env.EMBEDDING_MODEL ?? DEFAULT_EMBEDDING_MODEL;
   return {
     get dims() {
       return dims;
@@ -30,11 +38,11 @@ export function createEmbedder(): Embedder {
       return model;
     },
     async embed(texts: string[]): Promise<number[][]> {
-      const apiKey = process.env.DASHSCOPE_API_KEY;
+      const apiKey = options.apiKey ?? process.env.DASHSCOPE_API_KEY;
       if (!apiKey) {
-        throw new Error("DASHSCOPE_API_KEY is not set — add it to .env to enable embeddings");
+        throw new Error("DASHSCOPE_API_KEY is not set — add it to .env (or rag.apiKey in .kda/config.json) to enable embeddings");
       }
-      const endpoint = process.env.EMBEDDING_ENDPOINT ?? DEFAULT_EMBEDDING_ENDPOINT;
+      const endpoint = options.endpoint ?? process.env.EMBEDDING_ENDPOINT ?? DEFAULT_EMBEDDING_ENDPOINT;
 
       const out: number[][] = new Array(texts.length);
       for (let i = 0; i < texts.length; i += EMBED_BATCH_SIZE) {

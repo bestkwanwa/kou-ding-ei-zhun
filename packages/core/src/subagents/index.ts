@@ -5,7 +5,7 @@ export {
   SUBAGENT_MAX_CONCURRENT,
   SUBAGENT_MAX_DEPTH,
   SUBAGENT_HISTORY_LIMIT,
-  FORCED_SUMMARY_PROMPT,
+  forcedSummaryPrompt,
 } from "./types.js";
 export type { SubAgentStatus, SubAgentRecord, SubAgentLimits } from "./types.js";
 export { SubAgentRegistry } from "./registry.js";

@@ -2,6 +2,8 @@ import {
   SUBAGENT_MAX_CONCURRENT,
   SUBAGENT_MAX_DEPTH,
   SUBAGENT_HISTORY_LIMIT,
+  SUBAGENT_MAX_ROUNDS,
+  SUBAGENT_LLM_TIMEOUT_MS,
   type SubAgentLimits,
   type SubAgentRecord,
   type SubAgentStatus,
@@ -15,10 +17,13 @@ import {
 export class SubAgentRegistry {
   private records = new Map<string, SubAgentRecord>();
   private colorCounter = 0;
-  private limits: SubAgentLimits;
+  /** 生效限制（回填默认后恒全量；runner / spawn 工具描述据此插值） */
+  readonly limits: SubAgentLimits;
 
   constructor(limits?: Partial<SubAgentLimits>) {
     this.limits = {
+      maxRounds: limits?.maxRounds ?? SUBAGENT_MAX_ROUNDS,
+      llmTimeoutMs: limits?.llmTimeoutMs ?? SUBAGENT_LLM_TIMEOUT_MS,
       maxConcurrent: limits?.maxConcurrent ?? SUBAGENT_MAX_CONCURRENT,
       maxDepth: limits?.maxDepth ?? SUBAGENT_MAX_DEPTH,
       historyLimit: limits?.historyLimit ?? SUBAGENT_HISTORY_LIMIT,

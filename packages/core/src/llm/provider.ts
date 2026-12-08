@@ -88,28 +88,36 @@ function createLoggingFetch(cwd: string): typeof globalThis.fetch {
   };
 }
 
+/** 按配置决定是否包请求日志 fetch（logging.logRequests === false 关闭；缺省保持恒开） */
+function providerFetch(config: AppConfig): typeof globalThis.fetch | undefined {
+  return config.logging?.logRequests === false ? undefined : createLoggingFetch(config.cwd);
+}
+
 const PROVIDER_FACTORIES: Record<ProviderName, (config: AppConfig) => ModelFactory> = {
   zhipu(config) {
+    const fetch = providerFetch(config);
     const provider = createZhipu({
       apiKey: config.apiKey,
       ...(config.baseUrl ? { baseURL: config.baseUrl } : {}),
-      fetch: createLoggingFetch(config.cwd),
+      ...(fetch ? { fetch } : {}),
     });
     return (modelId) => provider(modelId);
   },
   openai(config) {
+    const fetch = providerFetch(config);
     const provider = createOpenAI({
       apiKey: config.apiKey,
       ...(config.baseUrl ? { baseURL: config.baseUrl } : {}),
-      fetch: createLoggingFetch(config.cwd),
+      ...(fetch ? { fetch } : {}),
     });
     return (modelId) => provider(modelId);
   },
   anthropic(config) {
+    const fetch = providerFetch(config);
     const provider = createAnthropic({
       apiKey: config.apiKey,
       ...(config.baseUrl ? { baseURL: config.baseUrl } : {}),
-      fetch: createLoggingFetch(config.cwd),
+      ...(fetch ? { fetch } : {}),
     });
     return (modelId) => provider(modelId);
   },

@@ -15,9 +15,8 @@ import { SubAgentRegistry } from "./registry.js";
 import { createPrefixWriter } from "./render.js";
 import {
   SUBAGENT_TOOL_NAME,
-  SUBAGENT_MAX_ROUNDS,
-  SUBAGENT_LLM_TIMEOUT_MS,
-  FORCED_SUMMARY_PROMPT,
+  forcedSummaryPrompt,
+  type SubAgentLimits,
   type SubAgentRecord,
   type SubAgentStatus,
 } from "./types.js";
@@ -44,6 +43,8 @@ export interface SubAgentRunnerDeps {
   /** 复用父技能管理器（prompt 索引段只读） */
   skills?: SkillManager;
   verbose: boolean;
+  /** 可配限制（来源 .kda/config.json subagents 分节；缺省回退 types.ts 常量） */
+  limits?: Partial<SubAgentLimits>;
 }
 
 export interface SubAgentOutcome {
@@ -65,6 +66,8 @@ export interface SubAgentRunner {
   >;
   /** /agents 命令用 */
   list(): SubAgentRecord[];
+  /** 生效限制（spawn 工具描述/超时消息插值用） */
+  readonly limits: SubAgentLimits;
 }
 
 /**
@@ -72,10 +75,11 @@ export interface SubAgentRunner {
  * Effect 边界在 runToolLoop，本函数用 Effect.runPromise 桥接回 Promise 工具契约）。
  */
 export function createSubAgentRunner(deps: SubAgentRunnerDeps): SubAgentRunner {
-  const saRegistry = new SubAgentRegistry();
+  const saRegistry = new SubAgentRegistry(deps.limits);
 
   return {
     list: () => saRegistry.list(),
+    limits: saRegistry.limits,
 
     async spawn(spec) {
       const task = spec.task.trim();
@@ -115,14 +119,14 @@ export function createSubAgentRunner(deps: SubAgentRunnerDeps): SubAgentRunner {
             debug: builder.debug(),
           };
         },
-        maxIterations: SUBAGENT_MAX_ROUNDS,
+        maxIterations: saRegistry.limits.maxRounds,
         verbose: deps.verbose,
         keepToolResultRounds: DEFAULT_KEEP_TOOL_RESULT_ROUNDS,
         detector,
         tokenBudget,
         lanes: deps.lanes,
-        llmTimeoutMs: SUBAGENT_LLM_TIMEOUT_MS,
-        forcedSummaryPrompt: FORCED_SUMMARY_PROMPT,
+        llmTimeoutMs: saRegistry.limits.llmTimeoutMs,
+        forcedSummaryPrompt: forcedSummaryPrompt(saRegistry.limits.maxRounds),
         writer,
         onRoundEnd: (rounds) => {
           lastRounds = rounds;

@@ -16,13 +16,15 @@ export const SUBAGENT_MAX_DEPTH = 1;
 /** /agents 展示的完成记录封顶条数 */
 export const SUBAGENT_HISTORY_LIMIT = 20;
 
-/** 到达轮数上限时注入的催收消息（配合 toolChoice=none 强制总结） */
-export const FORCED_SUMMARY_PROMPT = [
-  `[System] You have used all ${SUBAGENT_MAX_ROUNDS} tool rounds — no more tool calls are allowed.`,
-  `Using only what you have gathered above, write your final answer to the task now:`,
-  `findings, conclusions, and any files you changed. Be complete but concise; this is`,
-  `returned verbatim to the caller.`,
-].join("\n");
+/** 到达轮数上限时注入的催收消息（配合 toolChoice=none 强制总结；轮数随配置插值） */
+export function forcedSummaryPrompt(maxRounds: number): string {
+  return [
+    `[System] You have used all ${maxRounds} tool rounds — no more tool calls are allowed.`,
+    `Using only what you have gathered above, write your final answer to the task now:`,
+    `findings, conclusions, and any files you changed. Be complete but concise; this is`,
+    `returned verbatim to the caller.`,
+  ].join("\n");
+}
 
 export type SubAgentStatus = "running" | "completed" | "failed" | "timed_out";
 
@@ -46,7 +48,12 @@ export interface SubAgentRecord {
   colorIndex: number;
 }
 
+/** 子 agent 可配限制（缺省回退上方模块常量；来源 .kda/config.json subagents 分节） */
 export interface SubAgentLimits {
+  /** 工具轮上限（默认 SUBAGENT_MAX_ROUNDS） */
+  maxRounds: number;
+  /** 单次 LLM 调用超时毫秒（默认 SUBAGENT_LLM_TIMEOUT_MS） */
+  llmTimeoutMs: number;
   maxConcurrent: number;
   maxDepth: number;
   historyLimit: number;
