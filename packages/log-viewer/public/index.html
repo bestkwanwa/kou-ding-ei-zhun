@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>kda log viewer</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<link rel="stylesheet" href="/traces.css">
 <style>
   :root {
     --bg: #1a1b26;
@@ -189,6 +190,7 @@
     position: relative;
   }
 </style>
+
 </head>
 <body>
 
@@ -197,6 +199,7 @@
   <div class="view-toggle">
     <button id="btnLogs" class="active">Logs</button>
     <button id="btnChart">Chart</button>
+    <button id="btnTraces">Traces</button>
   </div>
   <input type="text" id="search" placeholder="Search..." autocomplete="off">
   <label><input type="checkbox" id="autoscroll" checked> Auto-scroll</label>
@@ -205,8 +208,10 @@
 
 <div class="main">
   <div class="sidebar">
-    <div class="sidebar-header">Categories</div>
+    <div class="sidebar-header" id="catHeader">Categories</div>
     <div id="categories"></div>
+    <div class="sidebar-header" id="traceListHeader" style="display:none">Traces</div>
+    <div id="traceList" style="display:none"></div>
   </div>
   <div class="log-area" id="logArea">
     <div class="empty">Loading...</div>
@@ -214,8 +219,13 @@
   <div class="chart-area" id="chartArea" style="display:none">
     <canvas id="tokenChart"></canvas>
   </div>
+  <div class="trace-area" id="traceArea" style="display:none">
+    <div class="trace-head" id="traceHead"></div>
+    <div class="timeline" id="timeline"></div>
+  </div>
 </div>
 
+<script src="/traces.js"></script>
 <script>
 const COLORS = {
   "loop": "#7aa2f7",
@@ -345,16 +355,25 @@ fetch("/api/logs")
     logArea.innerHTML = '<div class="empty">Failed to load logs</div>';
   });
 
-// SSE for real-time
+// SSE for real-time.
+// Every message is a JSON envelope {source: "log"|"trace-list"|"trace", ...};
+// log entries keep the legacy path, trace messages go to the traces view.
 function connectSSE() {
   const es = new EventSource("/api/events");
   es.onopen = () => {
     connStatus.textContent = "live";
     connStatus.className = "conn-status live";
+    // Resync after a dead period (covers server restarts and retention deletions)
+    window.tracesRefresh?.();
   };
   es.onmessage = (ev) => {
     try {
-      const entry = JSON.parse(ev.data);
+      const msg = JSON.parse(ev.data);
+      if (msg.source !== "log") {
+        window.tracesOnSSE?.(msg);
+        return;
+      }
+      const entry = msg.entry;
       addEntry(entry);
       updateCategoryList();
       // Only re-render the new entry if it passes the filter (avoid full re-render for perf)
@@ -380,39 +399,66 @@ function connectSSE() {
 }
 connectSSE();
 
-// Search
+// Search (shared input: logs filter here, traces filter via window.tracesOnSearch)
 let searchTimer;
 searchInput.addEventListener("input", () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
     searchTerm = searchInput.value.trim().toLowerCase();
     rerender();
+    if (currentView === "traces") window.tracesOnSearch?.(searchTerm);
   }, 150);
 });
 
-// --- Chart ---
+// --- Chart / Traces ---
 const btnLogs = document.getElementById("btnLogs");
 const btnChart = document.getElementById("btnChart");
+const btnTraces = document.getElementById("btnTraces");
 const chartArea = document.getElementById("chartArea");
+const traceArea = document.getElementById("traceArea");
+const catHeader = document.getElementById("catHeader");
+const traceListHeader = document.getElementById("traceListHeader");
+const traceListEl = document.getElementById("traceList");
 let currentView = "logs";
 let tokenChart = null;
 
 btnLogs.addEventListener("click", () => switchView("logs"));
 btnChart.addEventListener("click", () => switchView("chart"));
+btnTraces.addEventListener("click", () => switchView("traces"));
 
 function switchView(view) {
   currentView = view;
+  const active = (btn) => btn.classList.add("active");
+  const inactive = (...btns) => btns.forEach((b) => b.classList.remove("active"));
   if (view === "logs") {
-    btnLogs.classList.add("active");
-    btnChart.classList.remove("active");
+    active(btnLogs); inactive(btnChart, btnTraces);
     logArea.style.display = "";
     chartArea.style.display = "none";
-  } else {
-    btnChart.classList.add("active");
-    btnLogs.classList.remove("active");
+    traceArea.style.display = "none";
+    catHeader.style.display = "";
+    catList.style.display = "";
+    traceListHeader.style.display = "none";
+    traceListEl.style.display = "none";
+  } else if (view === "chart") {
+    active(btnChart); inactive(btnLogs, btnTraces);
     logArea.style.display = "none";
     chartArea.style.display = "";
+    traceArea.style.display = "none";
+    catHeader.style.display = "";
+    catList.style.display = "";
+    traceListHeader.style.display = "none";
+    traceListEl.style.display = "none";
     updateChart();
+  } else {
+    active(btnTraces); inactive(btnLogs, btnChart);
+    logArea.style.display = "none";
+    chartArea.style.display = "none";
+    traceArea.style.display = "";
+    catHeader.style.display = "none";
+    catList.style.display = "none";
+    traceListHeader.style.display = "";
+    traceListEl.style.display = "";
+    window.tracesSwitchView?.(true);
   }
 }
 

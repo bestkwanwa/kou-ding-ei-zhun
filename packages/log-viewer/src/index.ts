@@ -6,6 +6,9 @@ import { startServer } from "./server.js";
 const argPath = process.argv[2];
 const cwd = argPath ? resolve(argPath) : process.cwd();
 const port = Number(process.env.PORT) || 9527;
-const logPath = resolve(cwd, ".kda", "logs", "debug.log");
 
-startServer(logPath, port);
+startServer({
+  logPath: resolve(cwd, ".kda", "logs", "debug.log"),
+  tracesDir: resolve(cwd, ".kda", "traces"),
+  port,
+});
