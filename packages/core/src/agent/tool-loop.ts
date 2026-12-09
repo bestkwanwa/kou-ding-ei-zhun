@@ -12,6 +12,7 @@ import type { ToolContext } from "../tools/types.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type { SecurityManager } from "../security/index.js";
 import type { Logger } from "../utils/logger.js";
+import type { Tracer } from "../trace/index.js";
 import { withRetry } from "../llm/retry.js";
 import { LoopDetector } from "./loop-detector.js";
 import { TokenBudgetDetector } from "./token-budget.js";
@@ -53,6 +54,8 @@ export interface ToolLoopDeps {
   security: SecurityManager;
   toolCtx: ToolContext;
   log: Logger;
+  /** 当前任务的 trace 写入器（主循环按任务赋值；子 agent 用自己的 child tracer） */
+  trace?: Tracer;
   /** 可变快照：lazy 工具经 syncDiscovered 原地同步（子 agent 用排除 spawn 后的自己的快照） */
   toolDefs: ToolSet;
   /** 每轮循环体内调用（保持"prompt 每轮重建"的现行为）；主循环含 session/skills，子 agent 为精简版 */
@@ -127,12 +130,29 @@ async function callLlm(args: {
   tokenBudget: TokenBudgetDetector;
   timeoutMs?: number;
   toolChoiceNone?: boolean;
+  /** trace 上报：轮次号与本次尝试序号（withRetry 重试时 attempt 递增，每次尝试各得一行） */
+  trace?: Tracer;
+  round?: number;
+  attempt?: number;
 }): Promise<LlmCallResult> {
   const controller = args.timeoutMs ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller!.abort(), args.timeoutMs!) : null;
+  const startedMs = Date.now();
 
   let collectedText = "";
   const collectedToolCalls: ToolCallPart[] = [];
+  let lastUsage: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | undefined;
+  let lastFinishReason: string | undefined;
+
+  args.trace?.emit("llm_request", {
+    round: args.round ?? 0,
+    attempt: args.attempt ?? 1,
+    model: args.model.modelId,
+    provider: args.model.provider,
+    messageCount: args.messages.length,
+    systemPromptChars: args.system.length,
+    toolNames: Object.keys(args.tools),
+  });
 
   try {
     const result = streamText({
@@ -200,6 +220,12 @@ async function callLlm(args: {
           break;
         case "finish-step":
           args.tokenBudget.recordUsage(event.usage);
+          lastUsage = {
+            inputTokens: event.usage.inputTokens,
+            outputTokens: event.usage.outputTokens,
+            totalTokens: event.usage.totalTokens,
+          };
+          lastFinishReason = event.finishReason;
           {
             const u = args.tokenBudget.getAccumulated();
             const step = event.usage;
@@ -231,11 +257,38 @@ async function callLlm(args: {
     }
   } catch (e) {
     // 非超时错误照常抛给 withRetry；超时（abort 触发的异常）落到下方 salvage 返回
-    if (!controller?.signal.aborted) throw e;
+    if (!controller?.signal.aborted) {
+      args.trace?.emit("llm_error", {
+        round: args.round ?? 0,
+        attempt: args.attempt ?? 1,
+        latencyMs: Date.now() - startedMs,
+        message: (e as Error).message,
+        ...(typeof (e as { statusCode?: number }).statusCode === "number"
+          ? { statusCode: (e as { statusCode: number }).statusCode }
+          : {}),
+      });
+      throw e;
+    }
     args.log.log(`[llm-timeout] aborted after ${args.timeoutMs}ms, salvaging ${collectedText.length}c of text`);
   } finally {
     if (timer) clearTimeout(timer);
   }
+
+  // 两条返回路径（含超时 salvage）都发 llm_response
+  args.trace?.emit("llm_response", {
+    round: args.round ?? 0,
+    attempt: args.attempt ?? 1,
+    latencyMs: Date.now() - startedMs,
+    ...(lastUsage ? { usage: lastUsage } : {}),
+    ...(lastFinishReason !== undefined ? { finishReason: lastFinishReason } : {}),
+    text: collectedText,
+    toolCalls: collectedToolCalls.map((tc) => ({
+      toolCallId: tc.toolCallId,
+      toolName: tc.toolName,
+      input: tc.input,
+    })),
+    timedOut: controller?.signal.aborted === true,
+  });
 
   if (controller?.signal.aborted) {
     // 被截断的 toolCalls 不完整不可信，一律丢弃；salvage 已收到的文本
@@ -264,6 +317,16 @@ export function runToolLoop(
   let compressAttempts = 0;
   const MAX_COMPRESS_ATTEMPTS = 3;
 
+  // 消息增量记录：一次 runToolLoop == 一个 trace 文件，计数器生命周期与文件一致。
+  // 首轮全量（含 resume 历史），后续只记新增；压缩替换历史后由下方置 0 重录
+  let recordedMessages = 0;
+  const emitMessageDelta = (msgs: ModelMessage[]) => {
+    const added = msgs.slice(recordedMessages);
+    if (added.length === 0) return;
+    deps.trace?.emit("messages", { added, total: msgs.length });
+    recordedMessages = msgs.length;
+  };
+
   const loop = (state: LoopState): Effect.Effect<LoopState, AgentError> =>
     Effect.gen(function* () {
       deps.log.log(`[loop] iteration=${state.iteration}, messages=${state.messages.length}`);
@@ -281,20 +344,28 @@ export function runToolLoop(
             summaryMessages, deps.registry, deps.keepToolResultRounds,
           );
           deps.log.log(`[loop] max iterations reached, forcing summary (toolChoice=none)`);
+          emitMessageDelta(cleaned);
+          let summaryAttempt = 0;
           const llm = yield* withRetry(
             Effect.tryPromise({
-              try: () => callLlm({
-                model,
-                system: promptInfo.prompt,
-                messages: cleaned,
-                tools: deps.toolDefs,
-                log: deps.log,
-                verbose: deps.verbose,
-                writer,
-                tokenBudget: deps.tokenBudget,
-                timeoutMs: deps.llmTimeoutMs,
-                toolChoiceNone: true,
-              }),
+              try: () => {
+                summaryAttempt++;
+                return callLlm({
+                  model,
+                  system: promptInfo.prompt,
+                  messages: cleaned,
+                  tools: deps.toolDefs,
+                  log: deps.log,
+                  verbose: deps.verbose,
+                  writer,
+                  tokenBudget: deps.tokenBudget,
+                  timeoutMs: deps.llmTimeoutMs,
+                  toolChoiceNone: true,
+                  trace: deps.trace,
+                  round: state.iteration + 1,
+                  attempt: summaryAttempt,
+                });
+              },
               catch: (e) => new AgentError("LLM streaming failed", e),
             }),
             deps.log,
@@ -339,9 +410,15 @@ export function runToolLoop(
         if (compressResult) {
           deps.log.log(`[summarizer] compressed ${compressResult.compressedCount} messages into ${compressResult.summary.length}c summary`);
           writer.status(chalk.yellow(`\n[Context compressed: ${compressResult.compressedCount} messages → summary]\n`));
+          deps.trace?.emit("compression", {
+            compressedCount: compressResult.compressedCount,
+            summaryChars: compressResult.summary.length,
+            summary: compressResult.summary,
+          });
           state = { ...state, messages: compressResult.messages };
           compressed = true;
           deps.tokenBudget.reset();
+          recordedMessages = 0; // 历史已被 summary 替换：下一轮从压缩结果重新全量记录
         }
       }
 
@@ -366,19 +443,27 @@ export function runToolLoop(
       deps.log.log(`[request] messages:`, cleanedMessages);
 
       // Process fullStream events
+      emitMessageDelta(cleanedMessages);
+      let attempt = 0;
       const llm = yield* withRetry(
         Effect.tryPromise({
-          try: () => callLlm({
-            model,
-            system: promptInfo.prompt,
-            messages: cleanedMessages,
-            tools: deps.toolDefs,
-            log: deps.log,
-            verbose: deps.verbose,
-            writer,
-            tokenBudget: deps.tokenBudget,
-            timeoutMs: deps.llmTimeoutMs,
-          }),
+          try: () => {
+            attempt++; // Effect.retry 重试时重新执行本闭包 → 每次尝试各得一条 request/response/error
+            return callLlm({
+              model,
+              system: promptInfo.prompt,
+              messages: cleanedMessages,
+              tools: deps.toolDefs,
+              log: deps.log,
+              verbose: deps.verbose,
+              writer,
+              tokenBudget: deps.tokenBudget,
+              timeoutMs: deps.llmTimeoutMs,
+              trace: deps.trace,
+              round: state.iteration + 1,
+              attempt,
+            });
+          },
           catch: (e) => new AgentError("LLM streaming failed", e),
         }),
         deps.log,
@@ -415,6 +500,7 @@ export function runToolLoop(
           registry: deps.registry, security: deps.security,
           toolCtx: deps.toolCtx, log: deps.log,
           lanes: deps.lanes, status: (line) => writer.status(line),
+          trace: deps.trace,
         });
 
       deps.log.log(`[exec] ${toolCalls.length} tool calls (scheduling via lanes)`);

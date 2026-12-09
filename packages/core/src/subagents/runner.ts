@@ -11,6 +11,7 @@ import { LoopDetector } from "../agent/loop-detector.js";
 import { TokenBudgetDetector } from "../agent/token-budget.js";
 import { extractReply } from "../agent/reply.js";
 import type { ToolLanes } from "../agent/lanes.js";
+import type { Tracer } from "../trace/index.js";
 import { SubAgentRegistry } from "./registry.js";
 import { createPrefixWriter } from "./render.js";
 import {
@@ -45,6 +46,8 @@ export interface SubAgentRunnerDeps {
   verbose: boolean;
   /** 可配限制（来源 .kda/config.json subagents 分节；缺省回退 types.ts 常量） */
   limits?: Partial<SubAgentLimits>;
+  /** 取当前顶层任务的 tracer（spawn 时派生 child，独立 trace 文件回链 parentTraceId） */
+  getTrace?: () => Tracer | undefined;
 }
 
 export interface SubAgentOutcome {
@@ -61,7 +64,12 @@ export interface SubAgentRunner {
    * 同步 spawn：admit → 跑完整个子 agent 循环 → 终态落账，返回结果给 spawn 工具。
    * 准入被拒（并发满/深度超限）返回 error 字符串（"Error:" 开头）。
    */
-  spawn(spec: { label?: string; task: string }): Promise<
+  spawn(spec: {
+    label?: string;
+    task: string;
+    /** 父循环里 spawn 工具调用的 toolCallId（trace 回链用） */
+    parentToolCallId?: string;
+  }): Promise<
     ({ ok: true; id: string; label: string } & SubAgentOutcome) | { ok: false; error: string }
   >;
   /** /agents 命令用 */
@@ -88,6 +96,19 @@ export function createSubAgentRunner(deps: SubAgentRunnerDeps): SubAgentRunner {
       if (typeof admitted === "string") return { ok: false, error: admitted };
       const rec = admitted;
       const startedMs = Date.now();
+
+      // 子 trace：独立文件 + parentTraceId 回链（父任务关 trace 时 child 全 no-op）。
+      // 父侧记 subagent_spawn、子侧 task_start 之后就进入自己的 runToolLoop 埋点
+      const parentTrace = deps.getTrace?.();
+      const childTrace = parentTrace?.child(
+        { input: task, label },
+        spec.parentToolCallId ? { toolCallId: spec.parentToolCallId } : undefined,
+      );
+      parentTrace?.emit("subagent_spawn", {
+        subagentId: rec.id, label, task,
+        ...(childTrace ? { childTraceId: childTrace.traceId } : {}),
+        ...(spec.parentToolCallId ? { parentToolCallId: spec.parentToolCallId } : {}),
+      });
 
       // 子 toolDefs：全量快照后移除 spawn 工具 —— 结构性防嵌套（A→B→C 断链）。
       // 深度上限另有 registry.admit 兜底（子 agent 循环内没有再调 spawn 的入口）
@@ -125,6 +146,7 @@ export function createSubAgentRunner(deps: SubAgentRunnerDeps): SubAgentRunner {
         detector,
         tokenBudget,
         lanes: deps.lanes,
+        trace: childTrace,
         llmTimeoutMs: saRegistry.limits.llmTimeoutMs,
         forcedSummaryPrompt: forcedSummaryPrompt(saRegistry.limits.maxRounds),
         writer,
@@ -150,6 +172,11 @@ export function createSubAgentRunner(deps: SubAgentRunnerDeps): SubAgentRunner {
         const elapsedMs = Date.now() - startedMs;
         saRegistry.finish(rec.id, { status, result, rounds: outcome.rounds, tokens });
         deps.log.log(`[subagent] ${rec.id} (${label}) ${status}: rounds=${outcome.rounds} tokens=${tokens} reason=${outcome.reason}`);
+        childTrace?.endTask({ reason: outcome.reason, rounds: outcome.rounds, totalTokens: tokens, durationMs: elapsedMs });
+        parentTrace?.emit("subagent_end", {
+          subagentId: rec.id, status, rounds: outcome.rounds, tokens, elapsedMs,
+          ...(childTrace ? { childTraceId: childTrace.traceId } : {}),
+        });
         return { ok: true, id: rec.id, label, status, result, rounds: outcome.rounds, tokens, elapsedMs };
       } catch (e) {
         // AgentError → failed：子 agent 失败不传染父循环，错误作为 spawn 工具结果回传。
@@ -159,6 +186,11 @@ export function createSubAgentRunner(deps: SubAgentRunnerDeps): SubAgentRunner {
         const elapsedMs = Date.now() - startedMs;
         saRegistry.finish(rec.id, { status: "failed", result: message, rounds: lastRounds, tokens });
         deps.log.log(`[subagent] ${rec.id} (${label}) failed: ${message}`);
+        childTrace?.endTask({ reason: "failed", rounds: lastRounds, totalTokens: tokens, durationMs: elapsedMs, error: message });
+        parentTrace?.emit("subagent_end", {
+          subagentId: rec.id, status: "failed", rounds: lastRounds, tokens, elapsedMs,
+          ...(childTrace ? { childTraceId: childTrace.traceId } : {}),
+        });
         return {
           ok: true, id: rec.id, label,
           status: "failed",

@@ -47,14 +47,15 @@ export function createSubAgentTool(runner: SubAgentRunner): Tool {
     laneExempt: true,
     maxResultLength: 20_000,
     cleanable: true,
-    async execute(args) {
+    async execute(args, ctx) {
       const task = ((args.task as string) ?? "").trim();
       if (!task) {
         return `Error: "task" is required — describe the self-contained task for the sub-agent (it sees nothing else).`;
       }
       const label = (args.label as string | undefined)?.trim();
 
-      const res = await runner.spawn({ label, task });
+      // ctx.toolCallId 由 executeToolCall 注入：trace 据此把子 trace 回链到父循环的 spawn 调用
+      const res = await runner.spawn({ label, task, parentToolCallId: ctx.toolCallId });
       if (!res.ok) return res.error; // 准入拒绝（并发满/深度超限），模型下一轮重试
 
       const elapsed = `${(res.elapsedMs / 1000).toFixed(1)}s`;

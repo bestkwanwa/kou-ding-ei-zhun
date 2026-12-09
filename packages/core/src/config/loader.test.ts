@@ -85,7 +85,7 @@ describe("loadConfig with config file", () => {
       cron: { maxRuns: 9 },
       rag: { model: "m" },
       webSearch: { provider: "serper" },
-      logging: { logRequests: false },
+      trace: { enabled: false, retentionDays: 14 },
       tools: { previewPort: 8081 },
     });
     const config = loadConfig({ cwd: dir });
@@ -95,7 +95,8 @@ describe("loadConfig with config file", () => {
     expect(config.cron?.maxRuns).toBe(9);
     expect(config.rag?.model).toBe("m");
     expect(config.webSearch?.provider).toBe("serper");
-    expect(config.logging?.logRequests).toBe(false);
+    expect(config.trace?.enabled).toBe(false);
+    expect(config.trace?.retentionDays).toBe(14);
     expect(config.tools?.previewPort).toBe(8081);
   });
 

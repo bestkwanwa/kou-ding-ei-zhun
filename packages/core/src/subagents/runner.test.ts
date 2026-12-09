@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { jsonSchema } from "ai";
@@ -11,6 +11,7 @@ import { ToolRegistry } from "../tools/registry.js";
 import type { Tool } from "../tools/types.js";
 import { createSecurityManager } from "../security/index.js";
 import { createLogger } from "../utils/logger.js";
+import { startTaskTrace, type Tracer } from "../trace/index.js";
 
 // 复用 tool-loop.test.ts 的脚本化 stub 模型思路（colocated 测试各自维护轻量副本）
 interface ScriptedStep {
@@ -85,8 +86,16 @@ function makeStream(step: ScriptedStep, signal?: AbortSignal): ReadableStream<un
       }
       controller.enqueue({
         type: "finish",
-        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
-        finishReason: step.toolCalls?.length ? "tool-calls" : "stop",
+        // v3 provider 契约：嵌套 usage + 对象式 finishReason（扁平形态会被 SDK 校验丢弃）
+        usage: {
+          inputTokens: { total: 10, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
+          outputTokens: { total: 5, text: 5, reasoning: undefined },
+          raw: {},
+        },
+        finishReason: {
+          unified: step.toolCalls?.length ? "tool-calls" : "stop",
+          raw: step.toolCalls?.length ? "tool-calls" : "stop",
+        },
       });
       controller.close();
     },
@@ -104,7 +113,12 @@ function fakeTool(name: string): Tool {
   };
 }
 
-function setup(steps: ScriptedStep[], beforeStream?: () => Promise<void>, limits?: Partial<SubAgentLimits>) {
+function setup(
+  steps: ScriptedStep[],
+  beforeStream?: () => Promise<void>,
+  limits?: Partial<SubAgentLimits>,
+  getTrace?: () => Tracer | undefined,
+) {
   const cwd = mkdtempSync(join(tmpdir(), "kda-subagent-"));
   const registry = new ToolRegistry();
   registry.register(fakeTool("read_file"));
@@ -122,6 +136,7 @@ function setup(steps: ScriptedStep[], beforeStream?: () => Promise<void>, limits
     log,
     verbose: false,
     limits,
+    ...(getTrace ? { getTrace } : {}),
   });
   const waitForCalls = async (n: number, timeoutMs = 2000) => {
     const deadline = Date.now() + timeoutMs;
@@ -232,6 +247,60 @@ describe("createSubAgentRunner", () => {
       expect(fifth.ok).toBe(true);
     } finally {
       release?.();
+      s.cleanup();
+    }
+  });
+});
+
+// --- trace 关联（子文件 parentTraceId 回链父任务） ---
+
+function readTraceEvents(cwd: string, traceId: string): Array<Record<string, any>> {
+  return readFileSync(join(cwd, ".kda", "traces", `${traceId}.jsonl`), "utf-8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+}
+
+describe("createSubAgentRunner trace linkage", () => {
+  it("spawn 派生子 trace 文件：task_start 带 parentTraceId/parentToolCallId，父文件记 spawn/end", async () => {
+    const parentHolder: { tracer?: Tracer } = {};
+    const s = setup([{ text: "the report" }], undefined, undefined, () => parentHolder.tracer);
+    try {
+      parentHolder.tracer = startTaskTrace(
+        { cwd: s.cwd, kind: "terminal", secrets: [] },
+        { kind: "terminal", input: "go" },
+      );
+      const res = await s.runner.spawn({ task: "find things", parentToolCallId: "tc_spawn_1" });
+      expect(res.ok).toBe(true);
+
+      // 父文件：subagent_spawn 带 childTraceId + parentToolCallId；subagent_end 终态一致
+      const parentEvents = readTraceEvents(s.cwd, parentHolder.tracer!.traceId);
+      const spawn = parentEvents.find((e) => e.type === "subagent_spawn")!;
+      expect(spawn).toMatchObject({ parentToolCallId: "tc_spawn_1", label: "find things" });
+      expect(typeof spawn.childTraceId).toBe("string");
+      const end = parentEvents.find((e) => e.type === "subagent_end")!;
+      expect(end).toMatchObject({ status: "completed", childTraceId: spawn.childTraceId });
+
+      // 子文件：task_start 回链父，task_end 收尾
+      const childEvents = readTraceEvents(s.cwd, spawn.childTraceId);
+      expect(childEvents[0]).toMatchObject({
+        type: "task_start", kind: "subagent",
+        parentTraceId: parentHolder.tracer!.traceId, parentToolCallId: "tc_spawn_1",
+      });
+      const last = childEvents.at(-1)!;
+      expect(last).toMatchObject({ type: "task_end", reason: "done" });
+      expect(last.totalTokens).toBeGreaterThan(0);
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  it("getTrace 缺省（无 trace 环境）：spawn 照常工作", async () => {
+    const s = setup([{ text: "ok" }]);
+    try {
+      const res = await s.runner.spawn({ task: "t" });
+      expect(res.ok).toBe(true);
+    } finally {
       s.cleanup();
     }
   });

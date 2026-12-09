@@ -45,7 +45,7 @@ export type {
   CronSection,
   RagSection,
   WebSearchSection,
-  LoggingSection,
+  TraceSection,
   InitAnswers,
   InitDefaults,
   InitContext,
@@ -122,5 +122,15 @@ export type {
   SecurityOptions,
   SecurityState,
 } from "./security/index.js";
+
+export { Tracer, startTaskTrace, cleanupOldTraces, DEFAULT_RETENTION_DAYS, collectSecrets } from "./trace/index.js";
+export type {
+  TaskKind,
+  TraceEventType,
+  TraceEventPayload,
+  TraceEventEnvelope,
+  TracerOptions,
+  Redactor,
+} from "./trace/index.js";
 
 export { version } from "./version.js";

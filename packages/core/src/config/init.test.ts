@@ -15,7 +15,7 @@ const EMPTY_FILE: ConfigFile = {
   cron: {},
   rag: {},
   webSearch: {},
-  logging: {},
+  trace: {},
 };
 
 const BASE_ANSWERS = {
@@ -24,7 +24,6 @@ const BASE_ANSWERS = {
   apiKey: "sk-typed",
   webSearchProvider: "none" as const,
   webPort: 8787,
-  logRequests: true,
 };
 
 describe("resolveInitDefaults", () => {
@@ -47,7 +46,6 @@ describe("resolveInitDefaults", () => {
     expect(defaults.apiKeySource).toBeNull();
     expect(defaults.webSearchProvider).toBe("none");
     expect(defaults.webPort).toBe(8787);
-    expect(defaults.logRequests).toBe(true);
   });
 
   it("env wins when file absent: provider by DEFAULT_PROVIDER, key by provider env", () => {
@@ -71,7 +69,7 @@ describe("resolveInitDefaults", () => {
     writeFileSync(configFilePath(dir), JSON.stringify({
       llm: { provider: "anthropic", model: "file-model", apiKey: "file-key", baseUrl: "https://file.test" },
       channels: { web: { port: 9000, host: "0.0.0.0" } },
-      logging: { logRequests: false },
+      trace: { retentionDays: 14 },
       agent: { maxIterations: 7 },
     }), "utf8");
     const { defaults, existing, fileExists } = resolveInitDefaults(dir);
@@ -82,7 +80,6 @@ describe("resolveInitDefaults", () => {
     expect(defaults.apiKeySource).toBe("file");
     expect(defaults.baseUrl).toBe("https://file.test");
     expect(defaults.webPort).toBe(9000);
-    expect(defaults.logRequests).toBe(false);
     expect(existing.agent.maxIterations).toBe(7);
   });
 
@@ -171,6 +168,7 @@ describe("buildInitDraft (密钥只进 envUpdates，草稿放占位符)", () => 
       tools: { previewPort: 8081 },
       rag: { endpoint: "https://e.test", model: "m" },
       channels: { web: { host: "0.0.0.0" } },
+      trace: { retentionDays: 3 },
     };
     const { draft } = buildInitDraft(BASE_ANSWERS, existing);
     expect(draft.agent).toEqual({ maxIterations: 7 });
@@ -178,6 +176,7 @@ describe("buildInitDraft (密钥只进 envUpdates，草稿放占位符)", () => 
     expect(draft.tools).toEqual({ previewPort: 8081 });
     expect(draft.rag).toEqual({ endpoint: "https://e.test", model: "m" });
     expect(draft.channels).toEqual({ web: { host: "0.0.0.0", port: 8787 } });
+    expect(draft.trace).toEqual({ retentionDays: 3 });
   });
 
   it("rejects invalid answers (port out of range) with field path", () => {

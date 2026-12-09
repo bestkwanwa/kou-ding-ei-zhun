@@ -85,10 +85,12 @@ export const configSchema = z.strictObject({
       serperApiKey: z.string().min(1).optional(),
     })
     .prefault({}),
-  logging: z
+  trace: z
     .strictObject({
-      /** 是否记录 LLM 原始请求/响应到 .kda/logs/request.log（默认 true） */
-      logRequests: z.boolean().optional(),
+      /** 是否写任务 trace 到 .kda/traces/（默认 true） */
+      enabled: z.boolean().optional(),
+      /** trace 文件保留天数（默认 7） */
+      retentionDays: z.number().int().min(1).optional(),
     })
     .prefault({}),
 });
@@ -106,4 +108,4 @@ export type SubagentsSection = ConfigFile["subagents"];
 export type CronSection = ConfigFile["cron"];
 export type RagSection = ConfigFile["rag"];
 export type WebSearchSection = ConfigFile["webSearch"];
-export type LoggingSection = ConfigFile["logging"];
+export type TraceSection = ConfigFile["trace"];

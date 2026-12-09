@@ -87,10 +87,10 @@ describe("readConfigFile / writeConfigFile", () => {
   });
 
   it("written file is pretty JSON ending with newline", () => {
-    writeConfigFile(dir, { logging: { logRequests: false } });
+    writeConfigFile(dir, { trace: { retentionDays: 14 } });
     const raw = readFileSync(configFilePath(dir), "utf8");
     expect(raw.endsWith("\n")).toBe(true);
-    expect(JSON.parse(raw)).toEqual({ logging: { logRequests: false } });
+    expect(JSON.parse(raw)).toEqual({ trace: { retentionDays: 14 } });
   });
 
   it("writeConfigFile creates .kda/ if missing", () => {
@@ -108,13 +108,13 @@ describe("readConfigFile / writeConfigFile", () => {
     mkdirSync(join(dir, ".kda"), { recursive: true });
     writeFileSync(
       configFilePath(dir),
-      JSON.stringify({ llm: { apiKey: "${KDA_TEST_KEY}", model: "${KDA_TEST_UNSET_VAR}" }, logging: { logRequests: false } }),
+      JSON.stringify({ llm: { apiKey: "${KDA_TEST_KEY}", model: "${KDA_TEST_UNSET_VAR}" }, trace: { retentionDays: 14 } }),
       "utf8",
     );
     const { config } = readConfigFile(dir);
     expect(config.llm.apiKey).toBe("resolved");
     expect(config.llm.model).toBeUndefined(); // 未设变量 → 剪枝 = 字段缺席
-    expect(config.logging.logRequests).toBe(false);
+    expect(config.trace.retentionDays).toBe(14);
     delete process.env.KDA_TEST_KEY;
   });
 

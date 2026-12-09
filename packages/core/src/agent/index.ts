@@ -30,6 +30,9 @@ import { executeToolCall } from "./execute-tool.js";
 import { runToolLoop, type ToolLoopDeps } from "./tool-loop.js";
 import { ToolLanes } from "./lanes.js";
 import { AgentError } from "./errors.js";
+import { startTaskTrace, cleanupOldTraces, DEFAULT_RETENTION_DAYS } from "../trace/index.js";
+import type { Tracer, TaskKind, TraceEventPayload } from "../trace/index.js";
+import type { TraceSection } from "../config/index.js";
 
 export interface AgentOptions {
   cwd: string;
@@ -53,6 +56,8 @@ export interface AgentOptions {
   cron?: CronManager;
   /** 子 agent 可配限制（来源 .kda/config.json subagents 分节；缺省回退模块常量） */
   subagentLimits?: Partial<SubAgentLimits>;
+  /** 任务 trace 开关与保留期（来源 .kda/config.json trace 分节；缺省 enabled=true / 7 天） */
+  trace?: TraceSection;
 }
 
 export { AgentError } from "./errors.js";
@@ -108,6 +113,13 @@ export function runAgent(
   // 同轮内与跨 agent 的 read×write / write×write 互斥（见 lanes.ts）
   const lanes = new ToolLanes();
 
+  // 任务 trace：一次顶层任务（turn / cron run / 渠道消息）= 一个 trace id + 一个 JSONL 文件。
+  // currentTrace 由主循环按任务赋值，子 agent 经 getTrace 取父 tracer 派生 child（见 trace/）
+  let currentTrace: Tracer | undefined;
+  const traceEnabled = options.trace?.enabled !== false;
+  const traceRetentionMs =
+    (options.trace?.retentionDays ?? DEFAULT_RETENTION_DAYS) * 24 * 60 * 60 * 1000;
+
   // 子 agent 运行器：getModel 闭包跟随 currentModel（/model 切换后新 spawn 的子 agent 生效）。
   // 共享 registry / security / lanes：子 agent 工具走同一条安全管线与读写道
   const subAgents = createSubAgentRunner({
@@ -120,6 +132,7 @@ export function runAgent(
     skills,
     verbose: options.verbose,
     limits: options.subagentLimits,
+    getTrace: () => currentTrace,
   });
   // spawn 工具必须在 toolDefs 快照前注册（快照后注册对 LLM 不可见）
   registry.register(createSubAgentTool(subAgents));
@@ -176,6 +189,8 @@ export function runAgent(
   // Main conversation loop: tool loop → read input → repeat
   return Effect.gen(function* () {
     log.clear();
+    // 超龄 trace 清理（启动时一次；trace 关闭也执行 —— 存量文件照常过期）
+    cleanupOldTraces(options.cwd, { maxAgeMs: traceRetentionMs });
     // 统一输入源：终端行与渠道消息进同一 FIFO，单消费者串行处理（见 input.ts）
     const input = createAgentInput(options.channels, options.cron);
 
@@ -224,24 +239,50 @@ export function runAgent(
       });
     };
 
+    /**
+     * 开一个顶层任务 trace 并挂到循环 deps（loopDeps.trace 为可变字段：单消费者 FIFO
+     * 串行化 turn，与 currentModel 闭包同一时序假设 —— 若将来并发化输入源需重审此处）。
+     * enabled=false 时 Tracer 全 no-op，埋点处无需分支。
+     */
+    const newTaskTrace = (kind: TaskKind, start: Omit<TraceEventPayload["task_start"], "kind">) => {
+      const actor = security.currentActor;
+      const tracer = startTaskTrace(
+        { cwd: options.cwd, kind, sessionId, enabled: traceEnabled },
+        { ...start, kind, actor: { role: actor.role, source: actor.source } },
+      );
+      loopDeps.trace = tracer;
+      currentTrace = tracer;
+      return tracer;
+    };
+
     // First message from initial prompt (skip if empty → go straight to interactive)
     if (initialPrompt.trim()) {
       log.log(`[conv] first prompt:`, initialPrompt);
+      const tracer = newTaskTrace("terminal", { input: initialPrompt });
+      const tokensBefore = tokenBudget.getAccumulated();
       const first = yield* runToolLoop([
         ...history,
         { role: "user" as const, content: initialPrompt },
       ], loopDeps);
       history = first.messages;
+      tracer.endTask({
+        reason: first.reason, rounds: first.rounds,
+        totalTokens: tokenBudget.getAccumulated() - tokensBefore,
+      });
       log.log(`[conv] first turn done, history=${history.length} messages`);
       saveSession();
     } else {
       log.log(`[conv] no initial prompt, entering interactive mode`);
     }
 
-    // 渠道回复：唯一出站路径经 gateway.reply → channel.send；gateway 隔离错误，永不 reject
+    // 渠道回复：唯一出站路径经 gateway.reply → channel.send；gateway 隔离错误，永不 reject。
+    // tracer 可选参数：回信前记 channel_reply 事件（渠道任务的出站侧观测）
     const gateway = options.channels;
-    const sendToChannel = (text: string, msg: InboundMessage) =>
-      Effect.promise(() => gateway!.reply(text, msg));
+    const sendToChannel = (text: string, msg: InboundMessage, tracer?: Tracer) =>
+      Effect.promise(() => {
+        tracer?.emit("channel_reply", { channel: msg.channel, replyToId: msg.id, text });
+        return gateway!.reply(text, msg);
+      });
 
     // Continuous conversation: terminal lines and channel messages share one FIFO
     while (true) {
@@ -270,13 +311,21 @@ export function runAgent(
           return;
         }
 
+        const tracer = newTaskTrace("terminal", { input: trimmed });
+
         // 斜杠命令：handled = 已处理跳过本轮；forward = 命令产生的 LLM 转发输入（/<skill-name> 快捷执行）
         const loadedSnapshot = skills.getLoadedSkills().join("\n");
         const result = dispatcher.dispatch(trimmed);
+        tracer.emit("dispatch", {
+          outcome: result.kind === "not-command" ? "llm" : result.kind,
+          input: trimmed,
+          ...(trimmed.startsWith("/") ? { command: trimmed.split(/\s+/)[0] } : {}),
+        });
         if (result.kind === "handled") {
           if (result.output) console.log(result.output);
           // /skill load|unload 改变了激活集 → 立即持久化（命令本身不触发 saveSession）
           if (skills.getLoadedSkills().join("\n") !== loadedSnapshot) saveSession();
+          tracer.endTask({ reason: "handled" });
           continue;
         }
         llmInput = result.kind === "forward" ? result.text : trimmed;
@@ -290,15 +339,33 @@ export function runAgent(
         process.stderr.write(
           chalk.blue(`[cron:${t.name ?? t.taskId}] firing (${t.kind}): ${t.payload.split("\n")[0].slice(0, 80)}\n`),
         );
+        const tracer = newTaskTrace("cron", { input: t.payload, label: t.name ?? t.taskId });
+        tracer.emit("cron_fire", {
+          runId: t.runId, taskId: t.taskId, name: t.name, kind: t.kind, payload: t.payload,
+        });
         if (t.kind === "prompt") {
           // 隔离轮次（独立历史）；AgentError 记 failed，不让定时任务崩掉交互进程
+          const tokensBefore = tokenBudget.getAccumulated();
           const outcome = yield* runToolLoop([
             { role: "user" as const, content: t.payload },
           ], loopDeps).pipe(
-            Effect.map((o) => ({ ok: true as const, output: extractReply(0, o.messages) })),
-            Effect.catchTag("AgentError", (e) => Effect.succeed({ ok: false as const, error: e.message })),
+            Effect.map((o) => ({
+              ok: true as const, output: extractReply(0, o.messages),
+              reason: o.reason, rounds: o.rounds,
+            })),
+            Effect.catchTag("AgentError", (e) =>
+              Effect.succeed({ ok: false as const, error: e.message, reason: "error", rounds: 0 }),
+            ),
           );
           cron?.completeRun(t.runId, outcome);
+          tracer.emit("cron_complete", {
+            runId: t.runId, ok: outcome.ok,
+            ...(outcome.ok ? { output: outcome.output } : { error: outcome.error }),
+          });
+          tracer.endTask({
+            reason: outcome.reason, rounds: outcome.rounds,
+            totalTokens: tokenBudget.getAccumulated() - tokensBefore,
+          });
         } else {
           // bash 任务：复用主循环同一条安全管线（角色×风险 → hooks → 执行 → hooks）；
           // 也走 lanes —— cron 轮次与子 agent 不会同时运行（单消费者 FIFO），但排道零成本且防将来并发化
@@ -309,7 +376,7 @@ export function runAgent(
               toolName: SHELL_TOOL_NAME,
               input: { command: t.payload },
             },
-            { registry, security, toolCtx, log, lanes },
+            { registry, security, toolCtx, log, lanes, trace: tracer },
           );
           // run_command 非零退出不抛错而是返回 "Exit code: non-zero" 开头的文本 → 同样判失败
           const failed = res.isError || res.output.startsWith("Exit code: non-zero");
@@ -319,6 +386,10 @@ export function runAgent(
               ? { ok: false, output: res.output, error: res.output.split("\n")[0] }
               : { ok: true, output: res.output },
           );
+          tracer.emit("cron_complete", {
+            runId: t.runId, ok: !failed, ...(failed ? { error: res.output.split("\n")[0] } : { output: res.output }),
+          });
+          tracer.endTask({ reason: failed ? "error" : "done" });
         }
         continue;
       } else {
@@ -329,28 +400,43 @@ export function runAgent(
         security.resetDeniedIntents();
         replyTo = event.message;
         process.stderr.write(chalk.magenta(`[channel:${replyTo.channel}] ${chalk.bold(replyTo.sender)}: ${replyTo.text}\n`));
+        const tracer = newTaskTrace("channel", { input: replyTo.text });
+        tracer.emit("channel_inbound", {
+          id: replyTo.id, channel: replyTo.channel, sender: replyTo.sender, text: replyTo.text,
+        });
         const result = dispatcher.dispatch(replyTo.text);
+        tracer.emit("dispatch", {
+          outcome: result.kind === "not-command" ? "llm" : result.kind,
+          input: replyTo.text,
+          ...(replyTo.text.startsWith("/") ? { command: replyTo.text.split(/\s+/)[0] } : {}),
+        });
         if (result.kind === "handled") {
           // 命令输出即最终回信，当场结清：continue 跳过 LLM 轮与末尾的统一回信
           if (result.output) {
             console.log(chalk.gray(result.output));
-            yield* sendToChannel(result.output, replyTo);
+            yield* sendToChannel(result.output, replyTo, tracer);
           }
+          tracer.endTask({ reason: "handled" });
           continue; // "" = 静默成功，不回发
         }
         // forward 当场只发回执（"Skill activated."）；skill 执行结果由本轮 LLM 产出，末尾统一回信
-        if (result.kind === "forward") yield* sendToChannel(result.notice, replyTo);
+        if (result.kind === "forward") yield* sendToChannel(result.notice, replyTo, tracer);
         llmInput = result.kind === "forward" ? result.text : replyTo.text;
       }
 
       const prevLen = history.length;
       log.log(`[conv] ${replyTo ? `channel:${replyTo.channel} input` : "user input"}:`, llmInput);
       log.log(`[conv] passing history=${history.length} messages`);
+      const tokensBefore = tokenBudget.getAccumulated();
       const turn = yield* runToolLoop([
         ...history,
         { role: "user", content: llmInput },
       ], loopDeps);
       history = turn.messages;
+      currentTrace?.endTask({
+        reason: turn.reason, rounds: turn.rounds,
+        totalTokens: tokenBudget.getAccumulated() - tokensBefore,
+      });
       log.log(`[conv] turn done, history=${history.length} messages`);
       saveSession();
 
@@ -358,7 +444,7 @@ export function runAgent(
       // extractReply 以 prevLen 为下界只取本轮新增的 assistant 文本——早停轮次（预算耗尽/循环检测）
       // 本轮无产出时不越过下界捞旧轮回复重发
       if (replyTo) {
-        yield* sendToChannel(extractReply(prevLen, history), replyTo);
+        yield* sendToChannel(extractReply(prevLen, history), replyTo, currentTrace);
       }
     }
   });

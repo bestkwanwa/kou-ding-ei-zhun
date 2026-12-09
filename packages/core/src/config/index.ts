@@ -12,7 +12,7 @@ import type {
   CronSection,
   RagSection,
   WebSearchSection,
-  LoggingSection,
+  TraceSection,
 } from "./schema.js";
 
 export { CONFIG_FILENAME, PROVIDER_NAMES, PROVIDER_DEFAULTS, configSchema } from "./schema.js";
@@ -26,7 +26,7 @@ export type {
   CronSection,
   RagSection,
   WebSearchSection,
-  LoggingSection,
+  TraceSection,
 } from "./schema.js";
 export {
   ConfigError,
@@ -55,7 +55,7 @@ export interface AppConfig {
   cron?: CronSection;
   rag?: RagSection;
   webSearch?: WebSearchSection;
-  logging?: LoggingSection;
+  trace?: TraceSection;
 }
 
 export interface ConfigOverrides {
@@ -120,6 +120,6 @@ export function loadConfig(overrides: ConfigOverrides = {}): AppConfig {
     cron: file.cron,
     rag: file.rag,
     webSearch: file.webSearch,
-    logging: file.logging,
+    trace: file.trace,
   };
 }

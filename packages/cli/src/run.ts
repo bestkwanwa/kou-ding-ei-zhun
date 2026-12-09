@@ -150,6 +150,7 @@ export async function runAgentCli(
     },
     keepToolResultRounds: config.agent?.keepToolResultRounds,
     subagentLimits: config.subagents,
+    trace: config.trace,
   });
 
   // dispose 只能走 finally：process.exit 会跳过它（Ctrl+C 被 readline raw mode 吞掉，无 SIGINT 可挂）

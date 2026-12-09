@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { jsonSchema, type ToolSet } from "ai";
+import { APICallError, jsonSchema, type ToolSet } from "ai";
 import type { LanguageModelV3, LanguageModelV3CallOptions } from "@ai-sdk/provider";
 import { runToolLoop, type LoopWriter, type ToolLoopDeps } from "./tool-loop.js";
 import { LoopDetector } from "./loop-detector.js";
@@ -13,6 +13,14 @@ import { ToolRegistry } from "../tools/registry.js";
 import type { Tool } from "../tools/types.js";
 import { createSecurityManager } from "../security/index.js";
 import { createLogger } from "../utils/logger.js";
+import { startTaskTrace } from "../trace/index.js";
+import { compressMessages } from "../context/index.js";
+
+// 压缩重置用例替换 compressMessages（其余导出保持原样；默认 mock 无实现 = 不触发压缩）
+vi.mock("../context/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../context/index.js")>();
+  return { ...actual, compressMessages: vi.fn() };
+});
 
 // ---------------------------------------------------------------------------
 // 脚本化 stub 模型：doStream 按脚本出流，并记录每次调用选项（toolChoice/tools/prompt）
@@ -25,6 +33,8 @@ interface ScriptedStep {
   hangAfterText?: string;
   /** doStream 本身抛错（测 failed 路径，非 APICallError 不重试） */
   error?: Error;
+  /** 流中途以该错误终止（for-await 抛出 → callLlm catch → withRetry 判重试） */
+  streamError?: Error;
 }
 
 interface RecordedCall {
@@ -78,6 +88,10 @@ function makeStream(step: ScriptedStep, signal?: AbortSignal): ReadableStream<un
   return new ReadableStream({
     async start(controller) {
       controller.enqueue({ type: "stream-start", warnings: [] });
+      if (step.streamError) {
+        controller.error(step.streamError);
+        return;
+      }
       if (step.hangAfterText !== undefined) {
         controller.enqueue({ type: "text-start", id: "t0" });
         controller.enqueue({ type: "text-delta", id: "t0", delta: step.hangAfterText });
@@ -104,8 +118,16 @@ function makeStream(step: ScriptedStep, signal?: AbortSignal): ReadableStream<un
       }
       controller.enqueue({
         type: "finish",
-        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
-        finishReason: step.toolCalls?.length ? "tool-calls" : "stop",
+        // v3 provider 契约：嵌套 usage + 对象式 finishReason（扁平形态会被 SDK 校验丢弃）
+        usage: {
+          inputTokens: { total: 10, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
+          outputTokens: { total: 5, text: 5, reasoning: undefined },
+          raw: {},
+        },
+        finishReason: {
+          unified: step.toolCalls?.length ? "tool-calls" : "stop",
+          raw: step.toolCalls?.length ? "tool-calls" : "stop",
+        },
       });
       controller.close();
     },
@@ -378,6 +400,168 @@ describe("runToolLoop", () => {
       expect(w.written.join("")).toBe("streamed body");
       // token 状态行经 status 路由（含 [Tokens: 前缀）
       expect(w.status.some((l) => l.includes("[Tokens:"))).toBe(true);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// trace 埋点：真实 Tracer 落盘 → 读回 JSONL 断言（增量消息 / llm 事件 / 工具事件）
+// ---------------------------------------------------------------------------
+
+function readTraceEvents(cwd: string, traceId: string): Array<Record<string, any>> {
+  return readFileSync(join(cwd, ".kda", "traces", `${traceId}.jsonl`), "utf-8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+}
+
+describe("runToolLoop trace", () => {
+  it("完整事件序列：messages 增量、llm_request/response（usage/finishReason）、tool_start/end（security+lane）", async () => {
+    const cwd = tmpCwd();
+    try {
+      const registry = new ToolRegistry();
+      registry.register(fakeTool("read_file", { parallelizable: true }));
+      const { model } = scriptedModel([
+        { toolCalls: [{ toolCallId: "c1", toolName: "read_file", input: { path: "a.txt" } }] },
+        { text: "final answer" },
+      ]);
+      const tracer = startTaskTrace(
+        { cwd, kind: "terminal", secrets: [], sessionId: "sess1" },
+        { kind: "terminal", input: "read it" },
+      );
+      await Effect.runPromise(
+        runToolLoop([{ role: "user", content: "read it" }], makeDeps(model, registry, cwd, { trace: tracer })),
+      );
+      tracer.endTask({ reason: "done", rounds: 1 });
+
+      const ev = readTraceEvents(cwd, tracer.traceId);
+      // 事件顺序（task_start/end 由任务属主发，循环发中间事件）
+      expect(ev.map((e) => e.type)).toEqual([
+        "task_start", "messages", "llm_request", "llm_response", "tool_start", "tool_end",
+        "messages", "llm_request", "llm_response", "task_end",
+      ]);
+
+      // 信封：每行带 ts/seq/traceId/sessionId，seq 单调
+      expect(ev[0]!.traceId).toBe(tracer.traceId);
+      expect(ev[0]!.sessionId).toBe("sess1");
+      expect(ev.map((e) => e.seq)).toEqual(ev.map((_, i) => i + 1));
+
+      // 首轮消息全量
+      expect(ev[1]!.added).toHaveLength(1);
+      expect(ev[1]!.added[0]).toMatchObject({ role: "user", content: "read it" });
+      expect(ev[1]!.total).toBe(1);
+
+      // llm_request 请求侧
+      expect(ev[2]).toMatchObject({
+        round: 1, attempt: 1, model: "stub", provider: "stub", messageCount: 1,
+      });
+      expect(ev[2]!.toolNames).toContain("read_file");
+
+      // llm_response：usage/finishReason 来自 scripted 流；toolCalls 完整
+      expect(ev[3]).toMatchObject({
+        round: 1, attempt: 1, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        finishReason: "tool-calls", timedOut: false,
+      });
+      expect(ev[3]!.toolCalls[0]).toMatchObject({ toolCallId: "c1", toolName: "read_file", input: { path: "a.txt" } });
+
+      // 工具事件：args/output/lane（parallelizable → shared）/security 判定
+      expect(ev[4]).toMatchObject({ toolCallId: "c1", toolName: "read_file", args: { path: "a.txt" } });
+      expect(ev[5]).toMatchObject({
+        toolCallId: "c1", toolName: "read_file", output: "read_file-done",
+        isError: false, lane: "shared", security: { action: "allow" },
+      });
+
+      // 第 2 轮消息增量：只记新增的 assistant(tool-call) + tool(result)，不重录全量
+      expect(ev[6]!.added).toHaveLength(2);
+      expect(ev[6]!.added[0]).toMatchObject({ role: "assistant" });
+      expect(ev[6]!.added[1]).toMatchObject({ role: "tool" });
+      expect(ev[6]!.total).toBe(3);
+
+      // 终轮响应：纯文本、finishReason stop
+      expect(ev[8]).toMatchObject({ round: 2, attempt: 1, text: "final answer", finishReason: "stop" });
+      expect(ev[8]!.toolCalls).toHaveLength(0);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("压缩重置：compression 事件后下一轮从 summary 重新全量记录", async () => {
+    const cwd = tmpCwd();
+    try {
+      vi.mocked(compressMessages).mockImplementation(async (msgs) => ({
+        messages: [{ role: "user" as const, content: "[Conversation Summary] everything got compressed" }],
+        summary: "everything got compressed",
+        compressedCount: msgs.length,
+      }));
+
+      const registry = new ToolRegistry();
+      registry.register(fakeTool("read_file", { parallelizable: true }));
+      const { model } = scriptedModel([
+        { toolCalls: [{ toolCallId: "c1", toolName: "read_file", input: {} }] },
+        { text: "final" },
+      ]);
+      const tracer = startTaskTrace(
+        { cwd, kind: "terminal", secrets: [] },
+        { kind: "terminal", input: "task" },
+      );
+      const budgetProbe = new TokenBudgetDetector({ maxTotalTokens: 20, compressThreshold: 0.5 });
+      await Effect.runPromise(
+        runToolLoop([{ role: "user", content: "task" }], makeDeps(model, registry, cwd, {
+          trace: tracer,
+          // 一轮用量 15 tokens 即触阈值（15 >= 20*0.5），且未超预算（15 < 20）
+          tokenBudget: budgetProbe,
+        })),
+      );
+
+      const ev = readTraceEvents(cwd, tracer.traceId);
+      const types = ev.map((e) => e.type);
+      expect(types).toContain("compression");
+      const compIdx = types.indexOf("compression");
+      // 压缩的是首轮完整历史（user + assistant(tool-call) + tool(result)）
+      expect(ev[compIdx]).toMatchObject({ compressedCount: 3, summary: "everything got compressed" });
+
+      // 压缩后的 messages 事件：从 summary 消息重新全量（total=1 而非累计）
+      const after = ev.slice(compIdx + 1).filter((e) => e.type === "messages");
+      expect(after[0]!.added).toHaveLength(1);
+      expect(after[0]!.added[0]).toMatchObject({ role: "user", content: "[Conversation Summary] everything got compressed" });
+      expect(after[0]!.total).toBe(1);
+    } finally {
+      vi.mocked(compressMessages).mockReset();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("重试：429 流错误 → 每次尝试各得一条 llm_request / llm_error，attempt 递增", async () => {
+    const cwd = tmpCwd();
+    try {
+      const registry = new ToolRegistry();
+      const { model } = scriptedModel([
+        { streamError: new APICallError({
+            message: "HTTP 429", url: "test", requestBodyValues: {},
+            statusCode: 429, responseBody: "", isRetryable: false,
+          }) },
+        { text: "recovered" },
+      ]);
+      const tracer = startTaskTrace(
+        { cwd, kind: "terminal", secrets: [] },
+        { kind: "terminal", input: "task" },
+      );
+      const out = await Effect.runPromise(
+        runToolLoop([{ role: "user", content: "task" }], makeDeps(model, registry, cwd, { trace: tracer })),
+      );
+      expect(out.reason).toBe("done");
+
+      const ev = readTraceEvents(cwd, tracer.traceId);
+      const requests = ev.filter((e) => e.type === "llm_request");
+      const errors = ev.filter((e) => e.type === "llm_error");
+      const responses = ev.filter((e) => e.type === "llm_response");
+      expect(requests.map((e) => e.attempt)).toEqual([1, 2]);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatchObject({ attempt: 1, statusCode: 429 });
+      expect(responses).toHaveLength(1);
+      expect(responses[0]).toMatchObject({ attempt: 2, text: "recovered" });
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

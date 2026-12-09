@@ -2,6 +2,8 @@ import type { Schema } from "ai";
 
 export interface ToolContext {
   cwd: string;
+  /** 本次调用的 tool call id（executeToolCall 每次注入副本；工具可借此回链，如 spawn 关联父 trace） */
+  toolCallId?: string;
 }
 
 /** 工具结果默认最大长度 */

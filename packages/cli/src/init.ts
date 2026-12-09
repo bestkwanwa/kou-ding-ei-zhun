@@ -82,7 +82,6 @@ export async function runInit(opts: RunInitOptions): Promise<void> {
       baseUrl: defaults.baseUrl,
       webSearchProvider: defaults.webSearchProvider,
       webPort: defaults.webPort,
-      logRequests: defaults.logRequests,
     };
   } else {
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -133,13 +132,6 @@ export async function runInit(opts: RunInitOptions): Promise<void> {
         await ask("web channel 端口", { default: String(defaults.webPort), validate: isPort }),
       );
 
-      const logRequests = (
-        await ask("记录 LLM 请求日志到 .kda/logs/request.log? (y/n)", {
-          default: defaults.logRequests ? "y" : "n",
-          validate: (v) => (["y", "n"].includes(v.toLowerCase()) ? null : "输入 y 或 n"),
-        })
-      ).toLowerCase() === "y";
-
       answers = {
         provider,
         model,
@@ -150,7 +142,6 @@ export async function runInit(opts: RunInitOptions): Promise<void> {
         serperApiKey,
         ragApiKey,
         webPort,
-        logRequests,
       };
     } finally {
       rl.close();

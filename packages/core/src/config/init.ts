@@ -15,7 +15,6 @@ export interface InitAnswers {
   serperApiKey?: string;
   ragApiKey?: string;
   webPort: number;
-  logRequests: boolean;
 }
 
 /** buildInitDraft 的产物：草稿（密钥一律占位符）+ 需写入 .env 的真值集 */
@@ -40,7 +39,6 @@ export interface InitDefaults {
   serperApiKey: string | null;
   ragApiKey: string | null;
   webPort: number;
-  logRequests: boolean;
 }
 
 export interface InitContext {
@@ -101,7 +99,6 @@ export function resolveInitDefaults(cwd: string): InitContext {
       serperApiKey: existing.webSearch.serperApiKey || process.env.SERPER_API_KEY || null,
       ragApiKey: existing.rag.apiKey || process.env.DASHSCOPE_API_KEY || null,
       webPort: existing.channels.web.port || Number(process.env.KDA_CHANNEL_PORT) || 8787,
-      logRequests: existing.logging.logRequests ?? true,
     },
   };
 }
@@ -161,11 +158,11 @@ export function buildInitDraft(answers: InitAnswers, existing: ConfigFile): Init
       : {}),
     ...(pick(rag) ? { rag } : {}),
     channels: { web: { ...existing.channels.web, port: answers.webPort } },
-    logging: { logRequests: answers.logRequests },
     ...(pick(existing.tools) ? { tools: existing.tools } : {}),
     ...(pick(existing.agent) ? { agent: existing.agent } : {}),
     ...(pick(existing.subagents) ? { subagents: existing.subagents } : {}),
     ...(pick(existing.cron) ? { cron: existing.cron } : {}),
+    ...(pick(existing.trace) ? { trace: existing.trace } : {}),
   };
 
   const result = configSchema.safeParse(draft);

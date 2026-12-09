@@ -13,7 +13,7 @@ describe("configSchema", () => {
       cron: {},
       rag: {},
       webSearch: {},
-      logging: {},
+      trace: {},
     });
   });
 
@@ -27,10 +27,11 @@ describe("configSchema", () => {
       cron: { maxConsecutiveFailures: 2, maxRuns: 10, maxOutputChars: 200 },
       rag: { apiKey: "k", endpoint: "https://e.test", model: "m", dbFilename: "d.db" },
       webSearch: { provider: "serper", serperApiKey: "k" },
-      logging: { logRequests: false },
+      trace: { enabled: false, retentionDays: 14 },
     });
     expect(parsed.channels.web.port).toBe(9000);
-    expect(parsed.logging.logRequests).toBe(false);
+    expect(parsed.trace.enabled).toBe(false);
+    expect(parsed.trace.retentionDays).toBe(14);
   });
 
   it("rejects unknown top-level sections", () => {
@@ -54,7 +55,8 @@ describe("configSchema", () => {
     expect(configSchema.safeParse({ webSearch: { provider: "google" } }).success).toBe(false);
     expect(configSchema.safeParse({ agent: { compressThreshold: 1.5 } }).success).toBe(false);
     expect(configSchema.safeParse({ agent: { maxTotalTokens: 100 } }).success).toBe(false);
-    expect(configSchema.safeParse({ logging: { logRequests: "yes" } }).success).toBe(false);
+    expect(configSchema.safeParse({ trace: { enabled: "yes" } }).success).toBe(false);
+    expect(configSchema.safeParse({ trace: { retentionDays: 0 } }).success).toBe(false);
   });
 
   it("rejects empty strings for min(1) fields", () => {
